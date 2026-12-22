@@ -56,6 +56,9 @@ namespace ChartPlayer
         int lastTotalNotes = -1;
         int lastDetectedNotes = -1;
 
+        bool endMenuShown = false;
+        EndSongDialog endMenu;
+
         bool needSeek = false;
         float seekSecs = 0;
 
@@ -715,6 +718,8 @@ namespace ChartPlayer
         // With a previous player, a reload: its position, pause and pitch shift carry over, and it isn't counted as a play
         void LoadSong(SongIndexEntry song, ESongInstrumentType instrumentType, string partName, SongPlayer previous)
         {
+            HideEndSongMenu();
+
             currentSong = song;
             currentInstrumentType = instrumentType;
             currentPartName = partName;
@@ -1045,6 +1050,57 @@ namespace ChartPlayer
             pauseButton.SetPressed(songPlayer.Paused);
         }
 
+        // The end menu, shown when the song reaches its end: its score is the final accuracy, and replay restarts
+        // the song from the start, quit returns to the song list
+        void ShowEndSongMenu()
+        {
+            ChartScene3D chartScene = (ChartPlayerGame.Instance.Scene3D as ChartScene3D);
+
+            int totalNotes = (chartScene != null) ? chartScene.NumNotesTotal : 0;
+            int detectedNotes = (chartScene != null) ? chartScene.NumNotesDetected : 0;
+
+            endMenu = new EndSongDialog(detectedNotes, totalNotes, currentSong != null ? currentSong.SongName : null,
+                ReplaySong, QuitSong);
+
+            endMenuShown = true;
+
+            ChartPlayerGame.Instance.Plugin.IsMouseVisible = true;
+
+            Layout.Current.ShowPopup(endMenu);
+        }
+
+        void HideEndSongMenu()
+        {
+            if (endMenu != null)
+            {
+                Layout.Current.ClosePopup(endMenu);
+            }
+
+            endMenuShown = false;
+
+            endMenu = null;
+        }
+
+        void ReplaySong()
+        {
+            if (songPlayer != null)
+            {
+                if (songPlayer.Paused)
+                    TogglePaused();
+
+                songPlayer.SeekTime(0);
+            }
+
+            HideEndSongMenu();
+        }
+
+        void QuitSong()
+        {
+            HideEndSongMenu();
+
+            ShowSongs();
+        }
+
         void ApplySettings(SongPlayerSettings settings)
         {
             // Muted stems and the tuning offset take effect when a song loads: reloaded only if they change for this song
@@ -1215,6 +1271,11 @@ namespace ChartPlayer
                         TogglePaused();
 
                         songPlayer.SeekTime(0);
+                    }
+
+                    if (!endMenuShown)
+                    {
+                        ShowEndSongMenu();
                     }
                 }
 
