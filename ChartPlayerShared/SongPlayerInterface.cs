@@ -1114,6 +1114,69 @@ namespace ChartPlayer
             }           
         }
 
+        
+        List<int> lastStringOffsets;
+        float lastA440CentsOffset = float.NaN;
+        float lastSemitoneOffset = float.NaN;
+        bool lastIsBass;
+
+        public void SyncTunerWithSongPlayer(SongPlayer songPlayer)
+        {
+            SongInstrumentPart part = songPlayer?.SongInstrumentPart;
+            SongData song = songPlayer?.Song;
+
+            if ((part == null) ||
+                (song == null) ||
+                (part.InstrumentType == ESongInstrumentType.Drums) ||
+                (part.InstrumentType == ESongInstrumentType.Keys) ||
+                (part.InstrumentType == ESongInstrumentType.Vocals))
+            {
+                if (!float.IsNaN(lastA440CentsOffset))
+                {
+                    tunerInterface.ClearSongTuning();
+                    lastStringOffsets = null;
+                    lastA440CentsOffset = float.NaN;
+                    lastSemitoneOffset = float.NaN;
+                }
+                return;
+            }
+
+            List<int> offsets = part.Tuning?.StringSemitoneOffsets;
+            bool isBass = ((offsets != null) && (offsets.Count == 4)) ||
+                part.InstrumentType.ToString().Contains("Bass", StringComparison.OrdinalIgnoreCase);
+
+            float a440Cents;
+            float semitoneOffset;
+
+            if (songPlayer.SongTuningMode == ESongTuningMode.None)
+            {
+                a440Cents = (float)song.A440CentsOffset;
+                semitoneOffset = 0;
+            }
+            else
+            {
+                a440Cents = 0;
+                semitoneOffset = (float)(
+                    songPlayer.PitchShiftSemitones -
+                    songPlayer.TuningOffsetSemitones +
+                    (song.A440CentsOffset / 100.0));
+            }
+
+            bool changed =
+                !ReferenceEquals(offsets, lastStringOffsets) ||
+                (a440Cents != lastA440CentsOffset) ||
+                (semitoneOffset != lastSemitoneOffset) ||
+                (isBass != lastIsBass);
+
+            if (changed)
+            {
+                tunerInterface.SetSongTuning(offsets, a440Cents, semitoneOffset, isBass);
+                lastStringOffsets = offsets;
+                lastA440CentsOffset = a440Cents;
+                lastSemitoneOffset = semitoneOffset;
+                lastIsBass = isBass;
+            }
+        }
         int lastLoadedLoudness = 0;
 
         protected override void DrawContents()
@@ -1181,6 +1244,7 @@ namespace ChartPlayer
 
             if ((fretScene != null) && tunerInterface.Visible)
             {
+                SyncTunerWithSongPlayer(songPlayer);
                 inputLevelDisplay.SetValue(ChartPlayerGame.Instance.Plugin.CurrentInputLevel);
                 tunerInterface.UpdateTuner(fretScene.NoteDetector.CurrentPitch);
             }
