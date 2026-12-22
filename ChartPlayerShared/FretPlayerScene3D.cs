@@ -935,18 +935,31 @@ namespace ChartPlayer
 
             if (!isCurrent)
             {
-                // Note "shadow" on fretboard
-                DrawFretHorizontalLine(drawFret - 1, drawFret, noteHeadTime, 0, whiteHalfAlpha, 0.08f);
+                // Note "shadow" on fretboard (hidden with the grid)
+                UIColor shadowColor = whiteHalfAlpha;
+                if (!ShowGrid)
+                {
+                    shadowColor = UIColor.White;
+                    shadowColor.A = 0;
+                }
 
-                // Small lines for lower strings
+                DrawFretHorizontalLine(drawFret - 1, drawFret, noteHeadTime, 0, shadowColor, 0.08f);
+
+                // Small lines for lower strings (hidden with the grid)
                 for (int prevString = 0; prevString < stringOffset; prevString++)
                 {
-                    DrawFretHorizontalLine(drawFret - 0.6f, drawFret - 0.4f, noteHeadTime, GetStringHeight(prevString), whiteHalfAlpha, .04f);
+                    DrawFretHorizontalLine(drawFret - 0.6f, drawFret - 0.4f, noteHeadTime, GetStringHeight(prevString), shadowColor, .04f);
                 }
             }
 
-            // Vertical line from fretboard up to note head
-            DrawFretVerticalLine(drawFret - 0.5f, noteHeadTime, 0, GetStringHeight(stringOffset), whiteHalfAlpha, 0.03f);
+            // Vertical line from fretboard up to note head (hidden with the grid)
+            UIColor noteLineColor = whiteHalfAlpha;
+            if (!ShowGrid)
+            {
+                noteLineColor = UIColor.White;
+                noteLineColor.A = 0;
+            }
+            DrawFretVerticalLine(drawFret - 0.5f, noteHeadTime, 0, GetStringHeight(stringOffset), noteLineColor, 0.03f);
 
             if (note.TimeOffset > currentTime)
                 firstNote = note;
