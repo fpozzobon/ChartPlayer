@@ -13,7 +13,10 @@ namespace ChartPlayer
         public double MaxFrequency { get; set; }
         public float CurrentPitch { get; private set; } = 0;
 
-        const int SpecFFTSize = 8192;
+        // Zero-padded spectrum: a SpecWindow-sized Hann window is zero-padded up to SpecFFTSize, improving
+        // frequency resolution (finer bins) for low-tuned guitars without lengthening the time window.
+        const int SpecWindow = 8192;
+        const int SpecFFTSize = 16384;
         const int CorrFFTSize = 4096;
 
         // Candidate pitches: at least this much correlation (the sum of x[n] * x[n + period]), which also keeps quiet
@@ -29,6 +32,8 @@ namespace ChartPlayer
         MagnitudeSpectrum<float> spectrumDetector;
         float[] fftData;
         float[] spectrum;
+        float[] padded;
+        float[] hannWindow;
         int msPerPass = 50;
 
         Stopwatch stopwatch = new Stopwatch();
@@ -45,10 +50,15 @@ namespace ChartPlayer
             pitchDetector.Init(sampleRate, CorrFFTSize);
 
             spectrumDetector = new();
-            spectrumDetector.Init(SpecFFTSize, SpectrumWindow.Hann);
+            spectrumDetector.Init(SpecFFTSize, SpectrumWindow.Rectangular);
 
-            fftData = new float[Math.Max(SpecFFTSize, CorrFFTSize)];
+            fftData = new float[Math.Max(SpecWindow, CorrFFTSize)];
             spectrum = new float[spectrumDetector.NumBins];
+            padded = new float[SpecFFTSize];
+            hannWindow = new float[SpecWindow];
+
+            for (int i = 0; i < SpecWindow; i++)
+                hannWindow[i] = 0.5f * (1.0f - MathF.Cos(2.0f * MathF.PI * i / (SpecWindow - 1)));
 
             copyDelegate = CopyAudio;
         }
@@ -82,7 +92,7 @@ namespace ChartPlayer
 
         double GetBin(double frequency)
         {
-            return (fftData.Length * (frequency / ChartPlayerGame.Instance.Plugin.Host.SampleRate));
+            return (SpecFFTSize * (frequency / ChartPlayerGame.Instance.Plugin.Host.SampleRate));
         }
 
         void CopyAudio(ReadOnlySpan<float> samples, int offset)
@@ -97,7 +107,7 @@ namespace ChartPlayer
         {
             SampleHistory<float> history = ChartPlayerGame.Instance.Plugin.SampleHistory;
 
-            history.Process(copyDelegate, Math.Max(SpecFFTSize, CorrFFTSize));
+            history.Process(copyDelegate, Math.Max(SpecWindow, CorrFFTSize));
 
             int offset = fftData.Length - CorrFFTSize;
 
@@ -134,9 +144,16 @@ namespace ChartPlayer
 
             CurrentPitch = newPitch;
 
-            offset = fftData.Length - SpecFFTSize;
+            // Zero-pad: Hann-window the last SpecWindow samples, then pad with zeros up to SpecFFTSize
+            offset = fftData.Length - SpecWindow;
 
-            spectrumDetector.Compute(new ReadOnlySpan<float>(fftData, offset, SpecFFTSize), spectrum);
+            for (int i = 0; i < SpecWindow; i++)
+                padded[i] = fftData[offset + i] * hannWindow[i];
+
+            for (int i = SpecWindow; i < SpecFFTSize; i++)
+                padded[i] = 0.0f;
+
+            spectrumDetector.Compute(new ReadOnlySpan<float>(padded), spectrum);
         }
 
         // A frequency's peak is at its nearest bin (or the next one, within 0.4 of a bin)
@@ -144,6 +161,21 @@ namespace ChartPlayer
         {
             return topX.Contains((int)Math.Round(bin)) || topX.Contains((int)Math.Round(bin - 0.4)) ||
                 topX.Contains((int)Math.Round(bin + 0.4));
+        }
+
+        // Like IsPeak, but allows a tolerance of +/- toleranceBins bins around the expected bin, which helps
+        // with low-tuned guitars where the fundamental lands between FFT bins.
+        bool IsPeakNear(double bin, int toleranceBins)
+        {
+            int rounded = (int)Math.Round(bin);
+
+            for (int d = -toleranceBins; d <= toleranceBins; d++)
+            {
+                if (topX.Contains(rounded + d))
+                    return true;
+            }
+
+            return false;
         }
 
         bool IsCloseEnough(float pitch, float desiredPitch)
@@ -215,15 +247,28 @@ namespace ChartPlayer
                 }
             }
 
+            // For chords (especially on low-tuned guitars) the fundamental of a low string is often weak or
+            // slightly off-bin, so we allow a small tolerance (about half a semitone) around each expected
+            // frequency and only require most (not necessarily all) of the chord's notes to be present.
+            int found = 0;
+
             for(int pos = 0; pos < numFreqs; pos++)
             {
                 double bin = GetBin(frequencies[pos]);
 
-                if (!IsPeak(bin) && !IsPeak(bin / 2) && !IsPeak(bin / 4) && !IsPeak(bin * 2))
-                    return false;
+                bool present = IsPeakNear(bin, 2) || IsPeakNear(bin / 2, 2) || IsPeakNear(bin / 4, 2) || IsPeakNear(bin * 2, 2);
+
+                if (present)
+                    found++;
             }
 
-            return true;
+            // Require at least ceil(numFreqs * 0.75) notes (so a 4-note chord needs 3, a 2-note chord needs 2)
+            int required = (int)Math.Ceiling(numFreqs * 0.75);
+
+            if (required < 1)
+                required = 1;
+
+            return found >= required;
         }
     }
 }
