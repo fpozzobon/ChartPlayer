@@ -95,6 +95,13 @@ namespace ChartPlayer
         Thread noteDetectThread;
 
         sbyte[] notesDetected;
+
+        // Missed-note feedback: red X flashes
+        struct MissFlash { public float Fret; public int String; public float TimeOffset; public float MissTime; }
+        List<MissFlash> missFlashes = new List<MissFlash>();
+
+        // Timing tolerance (seconds) for early/late classification
+        const float TimingOnTime = 0.05f;
         SongNote? currentChordNote;
         SongNote? currentFingerNote;
         bool currentChordDetected;
@@ -287,22 +294,15 @@ namespace ChartPlayer
 
                     timeScale = 600 / NoteDisplaySeconds;
 
-                    // Floor grid: always drawn, fainter when the grid is hidden (Rocksmith 2014 style)
+                    for (int fret = 0; fret < numFrets; fret++)
                     {
-                        UIColor timeLineColor = whiteHalfAlpha;
-                        if (!ShowGrid)
-                            timeLineColor.A = 32;
-
-                        for (int fret = 0; fret < numFrets; fret++)
-                        {
-                            DrawFretTimeLine(fret, 0, startTime, endTime, timeLineColor);
-                        }
-
-                        DrawBeats();
+                        DrawFretTimeLine(fret, 0, startTime, endTime, whiteHalfAlpha);
                     }
 
                     minFret = numFrets;
                     maxFret = 0;
+
+                    DrawBeats();
 
                     float secsBehind = 1f;
 
@@ -452,13 +452,24 @@ namespace ChartPlayer
                             if (allNotes[pos].TimeOffset < scoreStartSecs)
                                 break;
 
+                            SongNote missedNote = allNotes[pos];
+
                             notesDetected[pos] = -1;
 
                             NumNotesTotal++;
+
+                            // Record a red X flash at the missed note's position
+                            missFlashes.Add(new MissFlash()
+                            {
+                                Fret = missedNote.Fret == 0 ? (missedNote.HandFret + 1.5f) : missedNote.Fret,
+                                String = missedNote.String,
+                                TimeOffset = missedNote.TimeOffset,
+                                MissTime = currentTime
+                            });
                         }
                     }
 
-                    // Draw the front section (neck)
+                    // Draw the front section
                     for (int str = 0; str < numStrings; str++)
                     {
                         UIColor color = GetStringColor(str);
@@ -567,6 +578,45 @@ namespace ChartPlayer
                         if (firstNote.HasValue)
                         {
                             targetFocusFret = (float)firstNote.Value.HandFret + 1;
+                        }
+
+                        // Draw missed-note feedback: red X flashes fading over ~0.6s
+                        for (int i = missFlashes.Count - 1; i >= 0; i--)
+                        {
+                            MissFlash mf = missFlashes[i];
+
+                            float age = currentTime - mf.MissTime;
+
+                            if (age > 0.6f)
+                            {
+                                missFlashes.RemoveAt(i);
+                                continue;
+                            }
+
+                            float alpha = 1.0f - (age / 0.6f);
+                            if (alpha < 0) alpha = 0;
+
+                            UIColor redFlash = UIColor.Red;
+                            redFlash.A = (byte)(alpha * 255);
+
+                            float fret = mf.Fret;
+                            float height = GetStringHeight(GetStringOffset(mf.String));
+                            float time = mf.TimeOffset;
+
+                            UIImage px = Layout.Current.GetImage("SingleWhitePixel");
+
+                            // Two diagonal bars forming an X
+                            DrawQuad(px,
+                                new Vector3(fret - 0.45f, height - 0.25f, time), redFlash,
+                                new Vector3(fret - 0.25f, height - 0.45f, time), redFlash,
+                                new Vector3(fret + 0.45f, height + 0.25f, time), redFlash,
+                                new Vector3(fret + 0.25f, height + 0.45f, time), redFlash);
+
+                            DrawQuad(px,
+                                new Vector3(fret - 0.45f, height + 0.25f, time), redFlash,
+                                new Vector3(fret - 0.25f, height + 0.45f, time), redFlash,
+                                new Vector3(fret + 0.45f, height - 0.25f, time), redFlash,
+                                new Vector3(fret + 0.25f, height - 0.45f, time), redFlash);
                         }
                     }
                 }
@@ -807,7 +857,11 @@ namespace ChartPlayer
                 {
                     // Note head
                     if (isDetected)
-                        DrawVerticalImage(Layout.Current.GetImage("GuitarDetected"), note.HandFret - 1, note.HandFret + 3, noteHeadTime, GetStringHeight(stringOffset), stringColor, 0.06f);
+                    {
+                        float timingError = currentTime - note.TimeOffset;
+                        UIColor detectedColor = (Math.Abs(timingError) < TimingOnTime) ? UIColor.Green : (timingError < 0 ? UIColor.Yellow : UIColor.Orange);
+                        DrawVerticalImage(Layout.Current.GetImage("GuitarDetected"), note.HandFret - 1, note.HandFret + 3, noteHeadTime, GetStringHeight(stringOffset), detectedColor, 0.06f);
+                    }
 
                     DrawVerticalImage(stringNoteImages[note.String], note.HandFret - 1, note.HandFret + 3, noteHeadTime, GetStringHeight(stringOffset), stringColor, 0.04f);
                 }
@@ -861,7 +915,11 @@ namespace ChartPlayer
                     //if (nonReapeatDict.ContainsKey(note.TimeOffset) || (note.TimeOffset < currentTime))
                     {
                         if (isDetected)
-                            DrawVerticalImage(Layout.Current.GetImage("GuitarDetected"), drawFret - 0.5f, noteHeadTime, noteHeadHeight, stringColor, 0.1f);
+                        {
+                            float timingError = currentTime - note.TimeOffset;
+                            UIColor detectedColor = (Math.Abs(timingError) < TimingOnTime) ? UIColor.Green : (timingError < 0 ? UIColor.Yellow : UIColor.Orange);
+                            DrawVerticalImage(Layout.Current.GetImage("GuitarDetected"), drawFret - 0.5f, noteHeadTime, noteHeadHeight, detectedColor, 0.1f);
+                        }
 
                         DrawVerticalImage(stringNoteImages[note.String], drawFret - 0.5f, noteHeadTime, noteHeadHeight, stringColor, 0.08f);
                     }
@@ -875,7 +933,7 @@ namespace ChartPlayer
                     DrawVerticalImage(modifierImage, drawFret - 0.5f, noteHeadTime, GetStringHeight(stringOffset), UIColor.White, 0.08f);
             }
 
-            if (ShowGrid && !isCurrent)
+            if (!isCurrent)
             {
                 // Note "shadow" on fretboard
                 DrawFretHorizontalLine(drawFret - 1, drawFret, noteHeadTime, 0, whiteHalfAlpha, 0.08f);
@@ -888,8 +946,7 @@ namespace ChartPlayer
             }
 
             // Vertical line from fretboard up to note head
-            if (ShowGrid)
-                DrawFretVerticalLine(drawFret - 0.5f, noteHeadTime, 0, GetStringHeight(stringOffset), whiteHalfAlpha, 0.03f);
+            DrawFretVerticalLine(drawFret - 0.5f, noteHeadTime, 0, GetStringHeight(stringOffset), whiteHalfAlpha, 0.03f);
 
             if (note.TimeOffset > currentTime)
                 firstNote = note;
