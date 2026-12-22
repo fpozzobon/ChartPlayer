@@ -287,15 +287,22 @@ namespace ChartPlayer
 
                     timeScale = 600 / NoteDisplaySeconds;
 
-                    for (int fret = 0; fret < numFrets; fret++)
+                    // Floor grid: always drawn, fainter when the grid is hidden (Rocksmith 2014 style)
                     {
-                        DrawFretTimeLine(fret, 0, startTime, endTime, whiteHalfAlpha);
+                        UIColor timeLineColor = whiteHalfAlpha;
+                        if (!ShowGrid)
+                            timeLineColor.A = 32;
+
+                        for (int fret = 0; fret < numFrets; fret++)
+                        {
+                            DrawFretTimeLine(fret, 0, startTime, endTime, timeLineColor);
+                        }
+
+                        DrawBeats();
                     }
 
                     minFret = numFrets;
                     maxFret = 0;
-
-                    DrawBeats();
 
                     float secsBehind = 1f;
 
@@ -451,7 +458,7 @@ namespace ChartPlayer
                         }
                     }
 
-                    // Draw the front section
+                    // Draw the front section (neck)
                     for (int str = 0; str < numStrings; str++)
                     {
                         UIColor color = GetStringColor(str);
@@ -868,7 +875,7 @@ namespace ChartPlayer
                     DrawVerticalImage(modifierImage, drawFret - 0.5f, noteHeadTime, GetStringHeight(stringOffset), UIColor.White, 0.08f);
             }
 
-            if (!isCurrent)
+            if (ShowGrid && !isCurrent)
             {
                 // Note "shadow" on fretboard
                 DrawFretHorizontalLine(drawFret - 1, drawFret, noteHeadTime, 0, whiteHalfAlpha, 0.08f);
@@ -881,7 +888,8 @@ namespace ChartPlayer
             }
 
             // Vertical line from fretboard up to note head
-            DrawFretVerticalLine(drawFret - 0.5f, noteHeadTime, 0, GetStringHeight(stringOffset), whiteHalfAlpha, 0.03f);
+            if (ShowGrid)
+                DrawFretVerticalLine(drawFret - 0.5f, noteHeadTime, 0, GetStringHeight(stringOffset), whiteHalfAlpha, 0.03f);
 
             if (note.TimeOffset > currentTime)
                 firstNote = note;

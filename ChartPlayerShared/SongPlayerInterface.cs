@@ -783,7 +783,8 @@ namespace ChartPlayer
                     ChartPlayerGame.Instance.Scene3D = new DrumPlayerScene3D(songPlayer)
                     {
                         LeftyMode = ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings.LeftyMode,
-                        NoteDisplaySeconds = ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings.DrumsNoteDisplaySeconds
+                        NoteDisplaySeconds = ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings.DrumsNoteDisplaySeconds,
+                        ShowGrid = ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings.ShowGrid
                     };
 
                     tunerButton.Visible = false;
@@ -793,7 +794,8 @@ namespace ChartPlayer
                     ChartPlayerGame.Instance.Scene3D = new KeysPlayerScene3D(songPlayer)
                     {
                         LeftyMode = ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings.LeftyMode,
-                        NoteDisplaySeconds = ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings.KeysNoteDisplaySeconds
+                        NoteDisplaySeconds = ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings.KeysNoteDisplaySeconds,
+                        ShowGrid = ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings.ShowGrid
                     };
 
                     tunerButton.Visible = false;
@@ -804,6 +806,7 @@ namespace ChartPlayer
                     {
                         LeftyMode = ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings.LeftyMode,
                         NoteDisplaySeconds = ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings.NoteDisplaySeconds,
+                        ShowGrid = ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings.ShowGrid,
                         DetectSemitoneOffset = (ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings.BassUsingGuitar && (part.InstrumentType == ESongInstrumentType.BassGuitar)) ? 12 : 0
                     };
 
@@ -1069,6 +1072,7 @@ namespace ChartPlayer
                 (ChartPlayerGame.Instance.Scene3D as ChartScene3D).LeftyMode = ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings.LeftyMode;
 
                 (ChartPlayerGame.Instance.Scene3D as ChartScene3D).NoteDisplaySeconds = (ChartPlayerGame.Instance.Scene3D is FretPlayerScene3D) ? settings.NoteDisplaySeconds : settings.DrumsNoteDisplaySeconds;
+                (ChartPlayerGame.Instance.Scene3D as ChartScene3D).ShowGrid = settings.ShowGrid;
             }
 
             // Check if song path changed
