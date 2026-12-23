@@ -130,6 +130,49 @@ namespace ChartPlayer
         int[] currentStringFingers;
         int startNotePosition = 0;
 
+        void SpawnHitSparks(SongNote note)
+        {
+            if (note.Techniques.HasFlag(ESongNoteTechnique.Chord) && note.ChordID >= 0)
+            {
+                SongChord chord = player.SongInstrumentNotes.Chords[note.ChordID];
+                for (int str = 0; str < chord.Frets.Count && str < numStrings; str++)
+                {
+                    if (chord.Frets[str] != -1)
+                    {
+                        float fret = chord.Frets[str] == 0 ? (note.HandFret + 1.5f) : chord.Frets[str];
+                        SpawnStringSparks(fret, str, 6);
+                    }
+                }
+                return;
+            }
+
+            if (note.String >= 0 && note.String < numStrings)
+            {
+                float fret = note.Fret == 0 ? (note.HandFret + 1.5f) : note.Fret;
+                SpawnStringSparks(fret, note.String, 10);
+            }
+        }
+
+        void SpawnStringSparks(float fret, int str, int count)
+        {
+            for (int s = 0; s < count; s++)
+            {
+                double angle = (Math.PI * 2.0 * s / count) + ((sparkRng.NextDouble() - 0.5) * 0.35);
+                float speed = 0.9f + ((float)sparkRng.NextDouble() * 1.1f);
+
+                hitSparks.Add(new HitSpark()
+                {
+                    Fret = fret,
+                    String = str,
+                    SpawnTime = currentTime,
+                    Duration = 0.45f + ((float)sparkRng.NextDouble() * 0.25f),
+                    DriftX = (float)Math.Cos(angle) * speed,
+                    DriftY = ((float)Math.Sin(angle) * speed * 1.4f) + 0.8f,
+                    Phase = (float)(sparkRng.NextDouble() * Math.PI * 2.0)
+                });
+            }
+        }
+
         public FretPlayerScene3D(SongPlayer player)
             : base(player)
         {
@@ -521,22 +564,7 @@ namespace ChartPlayer
                                 // Spawn inside if (isDetected && (notesDetected[pos] != 1))
                                 float baseFret = note.Fret == 0 ? (note.HandFret + 1.5f) : note.Fret;
 
-                                for (int s = 0; s < 10; s++)
-                                {
-                                    double angle = (Math.PI * 2.0 * s / 10.0) + ((sparkRng.NextDouble() - 0.5) * 0.35);
-                                    float speed = 0.9f + ((float)sparkRng.NextDouble() * 1.1f);
-
-                                    hitSparks.Add(new HitSpark()
-                                    {
-                                        Fret = baseFret,
-                                        String = note.String,
-                                        SpawnTime = currentTime,
-                                        Duration = 0.65f + ((float)sparkRng.NextDouble() * 0.35f),
-                                        DriftX = (float)Math.Cos(angle) * speed,
-                                        DriftY = ((float)Math.Sin(angle) * speed * 1.4f) + 0.8f,
-                                        Phase = (float)(sparkRng.NextDouble() * Math.PI * 2.0)
-                                    });
-                                }
+                                SpawnHitSparks(note);
                             }
                         }
 
@@ -743,7 +771,7 @@ namespace ChartPlayer
                             UIColor burstColor = (hf.String >= 0 && hf.String < numStrings)
                                 ? GetStringColor(hf.String)
                                 : UIColor.White;
-                            burstColor.A = (byte)(alpha * 220 * effectOpacity);
+                            burstColor.A = (byte)(alpha * 60 * effectOpacity);
 
                             float fretX = hf.Fret - 0.5f;
                             float baseY = GetStringHeight(GetStringOffset(hf.String));
@@ -752,10 +780,8 @@ namespace ChartPlayer
                         }
                         
                         // Draw right after the hitFlashes loop inside if (DisplayNotes)
-                        UIImage sparkPx = Layout.Current.GetImage("GuitarDetected");
-                        const float sizeMult = 0.45f;
-                        const int starPoints = 5;
-                        const int stepsPerRay = 4;
+                        UIImage sparkPixel = Layout.Current.GetImage("GuitarDetected");
+                        const float sparkGravity = 3.2f;
 
                         for (int i = hitSparks.Count - 1; i >= 0; i--)
                         {
@@ -769,57 +795,25 @@ namespace ChartPlayer
                             }
 
                             float progress = age / sp.Duration;
-                            float easedOut = 1.0f - ((1.0f - progress) * (1.0f - progress));
-                            float fade = 1.0f - progress;
-                            float twinkle = 0.55f + (0.45f * (float)Math.Sin((age * 32.0f) + sp.Phase));
+                            float fade = (float)Math.Pow(1.0f - progress, 1.5f);
+                            float twinkle = 0.75f + (0.25f * (float)Math.Sin((age * 38.0f) + sp.Phase));
 
-                            UIColor baseColor = (sp.String >= 0 && sp.String < numStrings)
-                                ? GetStringColor(sp.String)
-                                : UIColor.White;
+                            // Match fret slot centering (sp.Fret - 0.5f) and string vertical height
+                            float fretX = (sp.Fret - 0.5f) + (sp.DriftX * age);
+                            float heightY = GetStringHeight(GetStringOffset(sp.String))
+                                + (sp.DriftY * age)
+                                - (0.5f * sparkGravity * age * age);
 
-                            UIColor sparkColor = UIColor.Lerp(baseColor, UIColor.White, 0.75f);
-                            sparkColor.A = (byte)(Math.Min(1.0f, fade * 1.25f) * twinkle * 255 * effectOpacity);
-                            UIColor whiteCore = UIColor.White;
-                            whiteCore.A = sparkColor.A;
+                            float scale = (0.022f * (1.0f - (progress * 0.65f))) * twinkle;
 
-                            float sparkFret = (sp.Fret - 0.5f) + (sp.DriftX * easedOut);
-                            float sparkY = GetStringHeight(GetStringOffset(sp.String)) + (sp.DriftY * easedOut);
+                            UIColor outerColor = GetStringColor(sp.String);
+                            outerColor.A = (byte)(fade * 255);
+                            DrawVerticalImage(sparkPixel, fretX, startTime, heightY, outerColor, scale);
 
-                            float rayFret = (0.075f + (0.095f * twinkle * fade)) * sizeMult;
-                            float rayY = rayFret * 10.0f;
-                            float coreScale = (0.015f + (0.012f * twinkle * fade)) * sizeMult;
-
-                            // Bright center core
-                            DrawVerticalImage(sparkPx, sparkFret, currentTime, sparkY, whiteCore, coreScale);
-
-                            // 5 tapered rays spaced 72 degrees apart, top point straight up
-                            for (int p = 0; p < starPoints; p++)
-                            {
-                                double angle = (-Math.PI * 0.5) + (p * Math.PI * 2.0 / starPoints) + (age * 1.2f) + sp.Phase;
-                                float dirX = (float)Math.Cos(angle);
-                                float dirY = (float)Math.Sin(angle);
-
-                                for (int s = 1; s <= stepsPerRay; s++)
-                                {
-                                    float t = s / (float)stepsPerRay;
-                                    float taper = 1.0f - (t * t * 0.88f);
-
-                                    UIColor rayColor = UIColor.Lerp(whiteCore, sparkColor, t);
-                                    rayColor.A = (byte)(sparkColor.A * (1.0f - (t * 0.15f)));
-
-                                    DrawVerticalImage(
-                                        sparkPx,
-                                        sparkFret + (dirX * rayFret * t),
-                                        currentTime,
-                                        sparkY + (dirY * rayY * t),
-                                        rayColor,
-                                        coreScale * taper
-                                    );
-                                }
-                            }
+                            UIColor coreColor = UIColor.White;
+                            coreColor.A = (byte)(fade * fade * 255);
+                            DrawVerticalImage(sparkPixel, fretX, startTime, heightY, coreColor, scale * 0.55f);
                         }
-
-
 
                     }
                 }
