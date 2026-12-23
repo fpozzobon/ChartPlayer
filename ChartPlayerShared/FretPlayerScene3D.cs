@@ -311,8 +311,8 @@ namespace ChartPlayer
                     int lastHandFret = -1;
                     float lastTime = currentTime;
 
-                    UIColor handPositionColor = UIColor.White;
-                    handPositionColor.A = 32;
+                    UIColor handPositionColor = new UIColor(0.18f, 0.58f, 1.0f, 1.0f);
+                    handPositionColor.A = 48;
 
                     List<SongNote> allNotes = player.SongInstrumentNotes.Notes;
 
@@ -486,13 +486,15 @@ namespace ChartPlayer
 
                         if (firstNote.HasValue && (fret >= firstNote.Value.HandFret) && (fret < (firstNote.Value.HandFret + 4)))
                         {
+                            color = new UIColor(0.75f, 0.9f, 1.0f, 1.0f);
+                            color.A = 230;
                         }
                         else
                         {
-                            color.A = 64;
+                            color.A = 45;
                         }
 
-                        DrawVerticalText(numberStrings[fret], fret - 0.5f, 0, currentTime, color, 0.08f);
+                        DrawVerticalText(numberStrings[fret], fret - 0.5f, 0, currentTime, color, 0.075f);
                     }
 
                     if (CapoFret != 0)
@@ -627,6 +629,20 @@ namespace ChartPlayer
             }
         }
 
+        void DrawStylishFretNumber(int fret, int stringIndex, float timeOffset, float scale = 0.095f, byte alpha = 235)
+        {
+            if (fret <= 0 || fret >= numberStrings.Length)
+                return;
+
+            UIColor labelColor = (stringIndex >= 0 && stringIndex < numStrings)
+                ? GetStringColor(stringIndex)
+                : UIColor.White;
+
+            labelColor.A = alpha;
+
+            DrawVerticalText(numberStrings[fret], fret - 0.5f, 0, timeOffset, labelColor, scale);
+        }
+
         void DrawNote(SongNote note)
         {
             if (note.Techniques.HasFlag(ESongNoteTechnique.Chord))
@@ -646,9 +662,11 @@ namespace ChartPlayer
             }
             else
             {
-                if (ShowGrid && (note.TimeOffset > currentTime) && (note.Fret > 0) && nonRepeatNotes.ContainsKey(note.TimeOffset))
-                    DrawVerticalText(numberStrings[note.Fret], note.Fret - 0.5f, 0, note.TimeOffset, UIColor.White, 0.12f);
-
+                if ((note.TimeOffset > currentTime) && (note.Fret > 0) && nonRepeatNotes.ContainsKey(note.TimeOffset)){
+                    DrawStylishFretNumber(note.Fret, note.String, note.TimeOffset, 0.095f, 235);
+                    if (ShowGrid)
+                        DrawVerticalText(numberStrings[note.Fret], note.Fret - 0.5f, 0, note.TimeOffset, UIColor.White, 0.12f);
+                }
                 DrawSingleNote(note);
             }
 
@@ -697,8 +715,12 @@ namespace ChartPlayer
 
                     if (nonRepeatChords.ContainsKey(note.TimeOffset) || (note.TimeOffset <= currentTime))
                     {
-                        if (ShowGrid && (note.TimeOffset > currentTime) && (chord.Frets[str] > 0))
-                            DrawVerticalText(numberStrings[chord.Frets[str]], chord.Frets[str] - 0.5f, 0, note.TimeOffset, UIColor.White, 0.12f);
+                        if ((note.TimeOffset > currentTime) && (chord.Frets[str] > 0))
+                        {                            
+                            DrawStylishFretNumber(chord.Frets[str], str, note.TimeOffset, 0.085f, 210);
+                            if (ShowGrid)
+                                DrawVerticalText(numberStrings[chord.Frets[str]], chord.Frets[str] - 0.5f, 0, note.TimeOffset, UIColor.White, 0.12f);
+                        }
 
                         DrawSingleNote(chordNote, drawCurrent, isGhost);
                     }
