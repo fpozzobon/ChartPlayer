@@ -36,6 +36,8 @@ namespace ChartPlayer
         HorizontalStack filterStack;
         TextToggleButton globalTagButton;
         TextButton filterButton;
+        TextBox searchBox;
+        string currentSearchText = "";
         Frame bottomInterface;
         string currentFilterTag = null;
 
@@ -237,7 +239,18 @@ namespace ChartPlayer
 
             bottomStack.Children.Add(filterStack);
 
-            filterStack.Children.Add(new TextBlock("Filter:")
+            filterStack.Children.Add(new TextBlock("Search:")
+            {
+                VerticalAlignment = EVerticalAlignment.Center
+            });
+
+            filterStack.Children.Add(searchBox = new TextBox(64)
+            {
+                VerticalAlignment = EVerticalAlignment.Center,
+                DesiredWidth = 180
+            });
+
+            filterStack.Children.Add(new TextBlock("  Filter:")
             {
                 VerticalAlignment = EVerticalAlignment.Center
             });
@@ -315,6 +328,18 @@ namespace ChartPlayer
         {
             base.HandleInput(inputManager);
 
+            if (searchBox != null)
+            {
+                string searchText = searchBox.GetText();
+
+                if (searchText != currentSearchText)
+                {
+                    currentSearchText = searchText;
+
+                    SetCurrentSongs();
+                }
+            }
+
             if (selectedSong != null)
             {
                 if (inputManager.WasClicked("ToggleFavorite", this))
@@ -391,6 +416,16 @@ namespace ChartPlayer
                     break;
                 default:
                     break;
+            }
+
+            if (!string.IsNullOrWhiteSpace(currentSearchText))
+            {
+                string query = currentSearchText.Trim();
+
+                songs = songs.Where(s =>
+                    (s.SongName != null && s.SongName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (s.ArtistName != null && s.ArtistName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (s.AlbumName != null && s.AlbumName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0));
             }
 
             if (currentFilterTag != null)
