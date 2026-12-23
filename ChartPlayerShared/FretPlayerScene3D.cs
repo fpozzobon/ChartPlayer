@@ -314,6 +314,9 @@ namespace ChartPlayer
                     UIColor handPositionColor = new UIColor(0.18f, 0.58f, 1.0f, 1.0f);
                     handPositionColor.A = 48;
 
+                    UIColor handPositionBorderColor = new UIColor(0.45f, 0.82f, 1.0f, 1.0f);
+                    handPositionBorderColor.A = 220;
+
                     List<SongNote> allNotes = player.SongInstrumentNotes.Notes;
 
                     startNotePosition = GetStartNote<SongNote>(currentTime, secsBehind, startNotePosition, allNotes);
@@ -332,7 +335,8 @@ namespace ChartPlayer
                         {
                             if (DisplayNotes)
                             {
-                                DrawFlatImage(Layout.Current.GetImage("SingleWhitePixel"), lastHandFret - 1, lastHandFret + 3, lastTime, note.TimeOffset, 0, handPositionColor);
+                                DrawAnchorZone(lastHandFret, lastTime, note.TimeOffset, handPositionColor, handPositionBorderColor);
+                                //DrawFlatImage(Layout.Current.GetImage("SingleWhitePixel"), lastHandFret - 1, lastHandFret + 3, lastTime, note.TimeOffset, 0, handPositionColor);
                             }
                             lastTime = note.TimeOffset;
                         }
@@ -344,7 +348,8 @@ namespace ChartPlayer
                     {
                         if (DisplayNotes)
                         {
-                            DrawFlatImage(Layout.Current.GetImage("SingleWhitePixel"), lastHandFret - 1, lastHandFret + 3, lastTime, endTime, 0, handPositionColor);
+                            DrawAnchorZone(lastHandFret, lastTime, endTime, handPositionColor, handPositionBorderColor);
+                            //DrawFlatImage(Layout.Current.GetImage("SingleWhitePixel"), lastHandFret - 1, lastHandFret + 3, lastTime, endTime, 0, handPositionColor);
                         }
                     }
                 
@@ -480,6 +485,15 @@ namespace ChartPlayer
 
                     for (int fret = 1; fret < numFrets; fret++)
                     {
+                        if (DisplayNotes && firstNote.HasValue)
+                        {
+                            int activeHandFret = firstNote.Value.HandFret;
+                            float bottomY = GetStringHeight(0);
+                            float topY = GetStringHeight(numStrings - 1);
+
+                            DrawFretVerticalLine(activeHandFret - 1, startTime, bottomY, topY, handPositionBorderColor, 0.06f);
+                            DrawFretVerticalLine(activeHandFret + 3, startTime, bottomY, topY, handPositionBorderColor, 0.06f);
+                        }
                         DrawFretVerticalLine(fret - 1, startTime, GetStringHeight(0), GetStringHeight(numStrings - 1), whiteHalfAlpha, 0.03f);
 
                         UIColor color = UIColor.White;
@@ -641,6 +655,22 @@ namespace ChartPlayer
             labelColor.A = alpha;
 
             DrawVerticalText(numberStrings[fret], fret - 0.5f, 0, timeOffset, labelColor, scale);
+        }
+
+        void DrawAnchorZone(int handFret, float fromTime, float toTime, UIColor fillColor, UIColor borderColor)
+        {
+            UIImage px = Layout.Current.GetImage("SingleWhitePixel");
+
+            float leftEdge = handFret - 1;
+            float rightEdge = handFret + 3;
+            float borderHalfWidth = 0.045f;
+
+            // Translucent blue anchor fill
+            DrawFlatImage(px, leftEdge, rightEdge, fromTime, toTime, 0, fillColor);
+
+            // Bright left and right edge rails running down the timeline
+            DrawFlatImage(px, leftEdge - borderHalfWidth, leftEdge + borderHalfWidth, fromTime, toTime, 0, borderColor);
+            DrawFlatImage(px, rightEdge - borderHalfWidth, rightEdge + borderHalfWidth, fromTime, toTime, 0, borderColor);
         }
 
         void DrawNote(SongNote note)
