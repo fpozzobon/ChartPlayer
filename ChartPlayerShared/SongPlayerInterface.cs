@@ -907,7 +907,7 @@ namespace ChartPlayer
 
             if (inputManager.WasClicked("Exit", this))
             {
-                ShowSongs();
+                ShowExitMenu();
             }
 
             Vector2 mousePosition = inputManager.MousePosition;
@@ -1050,6 +1050,31 @@ namespace ChartPlayer
             pauseButton.SetPressed(songPlayer.Paused);
         }
 
+        // The exit menu, shown when Escape is pressed in the song: restart the song from the start, or quit it,
+        // coming back to the song list
+        void ShowExitMenu()
+        {
+            Pause();
+
+            List<MenuItem> items = new List<MenuItem>();
+
+            items.Add(new ContextMenuItem()
+            {
+                Text = "Restart",
+                SelectAction = ReplaySong
+            });
+
+            items.Add(new ContextMenuItem()
+            {
+                Text = "Quit",
+                SelectAction = QuitSong
+            });
+
+            Menu menu = new Menu(items);
+
+            Layout.Current.ShowPopup(menu, ContentBounds.Center);
+        }
+
         // The end menu, shown when the song reaches its end: its score is the final accuracy, and replay restarts
         // the song from the start, quit returns to the song list
         void ShowEndSongMenu()
@@ -1097,6 +1122,19 @@ namespace ChartPlayer
         void QuitSong()
         {
             HideEndSongMenu();
+
+            Pause();
+
+            // Stop the song's playback and release its resources before returning to the song list
+            if (songPlayer != null)
+            {
+                songPlayer.Paused = true;
+            }
+
+            if (ChartPlayerGame.Instance.Scene3D != null)
+            {
+                ChartPlayerGame.Instance.Scene3D.Stop();
+            }
 
             ShowSongs();
         }

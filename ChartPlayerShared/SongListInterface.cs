@@ -38,6 +38,8 @@ namespace ChartPlayer
         TextButton filterButton;
         TextBox searchBox;
         string currentSearchText = "";
+        TextButton searchScopeButton;
+        string currentSearchScope = "All";
         Frame bottomInterface;
         string currentFilterTag = null;
 
@@ -232,7 +234,7 @@ namespace ChartPlayer
             filterStack = new HorizontalStack
             {
                 HorizontalAlignment = EHorizontalAlignment.Right,
-                VerticalAlignment = EVerticalAlignment.Top,
+                VerticalAlignment = EVerticalAlignment.Bottom,
                 Padding = new LayoutPadding(0, 5),
                 ChildSpacing = 2
             };
@@ -247,10 +249,43 @@ namespace ChartPlayer
             filterStack.Children.Add(searchBox = new TextBox(64)
             {
                 VerticalAlignment = EVerticalAlignment.Center,
-                DesiredWidth = 180
+                DesiredWidth = 140
             });
 
-            filterStack.Children.Add(new TextBlock("  Filter:")
+            filterStack.Children.Add(searchScopeButton = new TextButton("All")
+            {
+                VerticalAlignment = EVerticalAlignment.Center
+            });
+
+            searchScopeButton.ClickAction = delegate
+            {
+                List<MenuItem> items = new List<MenuItem>();
+
+                foreach (string scope in new[] { "All", "Title", "Artist" })
+                {
+                    string s = scope;
+
+                    items.Add(new ContextMenuItem()
+                    {
+                        Text = s,
+                        AfterCloseAction = delegate
+                        {
+                            searchScopeButton.Text = s;
+                            bottomInterface.UpdateContentLayout();
+
+                            currentSearchScope = s;
+
+                            SetCurrentSongs();
+                        }
+                    });
+                }
+
+                Menu menu = new Menu(items);
+
+                Layout.Current.ShowPopup(menu, searchScopeButton.ContentBounds.Center);
+            };
+
+            filterStack.Children.Add(new TextBlock("Filter:")
             {
                 VerticalAlignment = EVerticalAlignment.Center
             });
@@ -422,10 +457,21 @@ namespace ChartPlayer
             {
                 string query = currentSearchText.Trim();
 
-                songs = songs.Where(s =>
-                    (s.SongName != null && s.SongName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) ||
-                    (s.ArtistName != null && s.ArtistName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) ||
-                    (s.AlbumName != null && s.AlbumName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0));
+                if (currentSearchScope == "Title")
+                {
+                    songs = songs.Where(s => s.SongName != null && s.SongName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
+                }
+                else if (currentSearchScope == "Artist")
+                {
+                    songs = songs.Where(s => s.ArtistName != null && s.ArtistName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
+                }
+                else
+                {
+                    songs = songs.Where(s =>
+                        (s.SongName != null && s.SongName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                        (s.ArtistName != null && s.ArtistName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                        (s.AlbumName != null && s.AlbumName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0));
+                }
             }
 
             if (currentFilterTag != null)
