@@ -185,8 +185,8 @@ namespace ChartPlayer
         public virtual void DrawBeat(float timeOffset, bool isMeasure)
         {
             UIColor lineColor = UIColor.White;
-            // When the grid is hidden, keep a faint floor grid (like Rocksmith 2014)
-            lineColor.A = ShowGrid ? (isMeasure ? (byte)128 : (byte)64) : (isMeasure ? (byte)32 : (byte)16);
+            // When the grid is hidden, keep a faint floor grid
+            lineColor.A = ShowGrid ? (isMeasure ? (byte)128 : (byte)64) : (isMeasure ? (byte)16 : (byte)8);
 
             DrawHorizontalLine(highwayStartX, highwayEndX, timeOffset, 0, lineColor, isMeasure ? .12f : .08f);
 

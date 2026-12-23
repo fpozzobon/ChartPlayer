@@ -646,7 +646,7 @@ namespace ChartPlayer
             }
             else
             {
-                if ((note.TimeOffset > currentTime) && (note.Fret > 0) && nonRepeatNotes.ContainsKey(note.TimeOffset))
+                if (ShowGrid && (note.TimeOffset > currentTime) && (note.Fret > 0) && nonRepeatNotes.ContainsKey(note.TimeOffset))
                     DrawVerticalText(numberStrings[note.Fret], note.Fret - 0.5f, 0, note.TimeOffset, UIColor.White, 0.12f);
 
                 DrawSingleNote(note);
@@ -697,7 +697,7 @@ namespace ChartPlayer
 
                     if (nonRepeatChords.ContainsKey(note.TimeOffset) || (note.TimeOffset <= currentTime))
                     {
-                        if ((note.TimeOffset > currentTime) && (chord.Frets[str] > 0))
+                        if (ShowGrid && (note.TimeOffset > currentTime) && (chord.Frets[str] > 0))
                             DrawVerticalText(numberStrings[chord.Frets[str]], chord.Frets[str] - 0.5f, 0, note.TimeOffset, UIColor.White, 0.12f);
 
                         DrawSingleNote(chordNote, drawCurrent, isGhost);
