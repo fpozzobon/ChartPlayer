@@ -100,6 +100,9 @@ namespace ChartPlayer
         struct MissFlash { public float Fret; public int String; public float TimeOffset; public float MissTime; }
         List<MissFlash> missFlashes = new List<MissFlash>();
 
+        struct HitFlash { public float Fret; public int String; public float HitTime; }
+        List<HitFlash> hitFlashes = new List<HitFlash>();
+
         // Timing tolerance (seconds) for early/late classification
         const float TimingOnTime = 0.05f;
         SongNote? currentChordNote;
@@ -336,6 +339,7 @@ namespace ChartPlayer
                             if (DisplayNotes)
                             {
                                 DrawAnchorZone(lastHandFret, lastTime, note.TimeOffset, handPositionColor, handPositionBorderColor);
+                                DrawAnchorShiftConnector(lastHandFret, note.HandFret, note.TimeOffset, handPositionBorderColor);
                                 //DrawFlatImage(Layout.Current.GetImage("SingleWhitePixel"), lastHandFret - 1, lastHandFret + 3, lastTime, note.TimeOffset, 0, handPositionColor);
                             }
                             lastTime = note.TimeOffset;
@@ -445,6 +449,13 @@ namespace ChartPlayer
                                 NumNotesDetected++;
 
                                 notesDetected[pos] = 1;
+
+                                hitFlashes.Add(new HitFlash()
+                                {
+                                    Fret = note.Fret == 0 ? (note.HandFret + 1.5f) : note.Fret,
+                                    String = note.String,
+                                    HitTime = currentTime
+                                });
                             }
                         }
 
@@ -634,6 +645,41 @@ namespace ChartPlayer
                                 new Vector3(fret + 0.45f, height - 0.25f, time), redFlash,
                                 new Vector3(fret + 0.25f, height - 0.45f, time), redFlash);
                         }
+
+                        // Draw hit flashes
+                        UIImage glowPx = Layout.Current.GetImage("SingleWhitePixel");
+
+                        for (int i = hitFlashes.Count - 1; i >= 0; i--)
+                        {
+                            HitFlash hf = hitFlashes[i];
+                            float age = currentTime - hf.HitTime;
+
+                            if (age < 0 || age > 0.35f)
+                            {
+                                hitFlashes.RemoveAt(i);
+                                continue;
+                            }
+
+                            float progress = age / 0.35f;
+                            float alpha = 1.0f - progress;
+
+                            UIColor burstColor = (hf.String >= 0 && hf.String < numStrings)
+                                ? GetStringColor(hf.String)
+                                : UIColor.White;
+                            burstColor.A = (byte)(alpha * alpha * 220);
+
+                            float centerFret = hf.Fret - 0.5f;
+                            float baseY = GetStringHeight(GetStringOffset(hf.String));
+                            float halfWidth = 0.28f + (progress * 0.45f);
+                            float burstHeight = 0.35f + (progress * 1.4f);
+
+                            DrawQuad(glowPx,
+                                new Vector3(centerFret - halfWidth, baseY - 0.1f, currentTime), burstColor,
+                                new Vector3(centerFret + halfWidth, baseY - 0.1f, currentTime), burstColor,
+                                new Vector3(centerFret + (halfWidth * 0.6f), baseY + burstHeight, currentTime), burstColor,
+                                new Vector3(centerFret - (halfWidth * 0.6f), baseY + burstHeight, currentTime), burstColor);
+                        }
+
                     }
                 }
             }
@@ -673,6 +719,36 @@ namespace ChartPlayer
             DrawFlatImage(px, rightEdge - borderHalfWidth, rightEdge + borderHalfWidth, fromTime, toTime, 0, borderColor);
         }
 
+        void DrawAnchorShiftConnector(int fromHandFret, int toHandFret, float shiftTime, UIColor borderColor)
+        {
+            if (fromHandFret == toHandFret)
+                return;
+
+            UIImage px = Layout.Current.GetImage("SingleWhitePixel");
+
+            float oldLeft = fromHandFret - 1;
+            float oldRight = fromHandFret + 3;
+            float newLeft = toHandFret - 1;
+            float newRight = toHandFret + 3;
+
+            float minX = Math.Min(oldLeft, newLeft);
+            float maxX = Math.Max(oldRight, newRight);
+            float borderHalfWidth = 0.045f;
+
+            // Convert fret-unit rail thickness into time units using the active timeScale
+            float halfTimeThickness = borderHalfWidth / Math.Max(timeScale, 0.001f);
+
+            DrawFlatImage(
+                px,
+                minX - borderHalfWidth,
+                maxX + borderHalfWidth,
+                shiftTime - halfTimeThickness,
+                shiftTime + halfTimeThickness,
+                0,
+                borderColor
+            );
+        }
+
         void DrawNote(SongNote note)
         {
             if (note.Techniques.HasFlag(ESongNoteTechnique.Chord))
@@ -693,7 +769,8 @@ namespace ChartPlayer
             else
             {
                 if ((note.TimeOffset > currentTime) && (note.Fret > 0) && nonRepeatNotes.ContainsKey(note.TimeOffset)){
-                    DrawStylishFretNumber(note.Fret, note.String, note.TimeOffset, 0.095f, 235);
+                    if (ShowNotes)
+                        DrawStylishFretNumber(note.Fret, note.String, note.TimeOffset, 0.095f, 235);
                     if (ShowGrid)
                         DrawVerticalText(numberStrings[note.Fret], note.Fret - 0.5f, 0, note.TimeOffset, UIColor.White, 0.12f);
                 }
@@ -746,8 +823,9 @@ namespace ChartPlayer
                     if (nonRepeatChords.ContainsKey(note.TimeOffset) || (note.TimeOffset <= currentTime))
                     {
                         if ((note.TimeOffset > currentTime) && (chord.Frets[str] > 0))
-                        {                            
-                            DrawStylishFretNumber(chord.Frets[str], str, note.TimeOffset, 0.085f, 210);
+                        {                 
+                            if (ShowNotes)
+                                DrawStylishFretNumber(chord.Frets[str], str, note.TimeOffset, 0.085f, 210);
                             if (ShowGrid)
                                 DrawVerticalText(numberStrings[chord.Frets[str]], chord.Frets[str] - 0.5f, 0, note.TimeOffset, UIColor.White, 0.12f);
                         }

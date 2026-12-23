@@ -32,6 +32,7 @@ namespace ChartPlayer
         public ESongTuningMode SongTuningMode { get; set; } = ESongTuningMode.A440;
         public bool BassUsingGuitar { get; set; } = false;
         public bool ShowGrid { get; set; } = true;
+        public bool ShowNotes { get; set; } = true;
         public float NoteDisplaySeconds { get; set; } = 3;
         public float DrumsNoteDisplaySeconds { get; set; } = 3;
         public float KeysNoteDisplaySeconds { get; set; } = 3;
@@ -224,6 +225,7 @@ namespace ChartPlayer
             VerticalStack vStack = new VerticalStack() { ChildSpacing = 10, HorizontalAlignment = EHorizontalAlignment.Stretch };
 
             vStack.Children.Add(CreateTextToggleOption("ShowGrid", newSettings, "Show grid on highway: ", "Show", "Hide"));
+            vStack.Children.Add(CreateTextToggleOption("ShowNotes", newSettings, "Show notes on highway: ", "Show", "Hide"));
 
             return vStack;
         }
@@ -243,6 +245,7 @@ namespace ChartPlayer
             if (ChartPlayerGame.Instance.Scene3D is ChartScene3D scene)
             {
                 scene.ShowGrid = oldSettings.ShowGrid;
+                scene.ShowNotes = oldSettings.ShowNotes;
             }
         }
 
@@ -277,6 +280,7 @@ namespace ChartPlayer
                     if (property == "ShowGrid" && ChartPlayerGame.Instance.Scene3D is ChartScene3D scene)
                     {
                         scene.ShowGrid = (bool)prop.GetValue(obj);
+                        scene.ShowNotes = (bool)prop.GetValue(obj);
                     }
 
                     // The two texts can differ in width

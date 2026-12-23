@@ -23,6 +23,7 @@ namespace ChartPlayer
         public int NumNotesTotal { get; protected set; } = 0;
         public float CurrentBPM { get; protected set; } = 0;
         public bool ShowGrid { get; set; } = true;
+        public bool ShowNotes { get; set; } = true;
         public bool LeftyMode
         {
             get => lefyMode;
