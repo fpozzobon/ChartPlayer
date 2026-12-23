@@ -17,6 +17,7 @@ namespace ChartPlayer
 
         public MultiColumnItemDisplay<SongIndexEntry> SongList { get; private set; }
         TextBlock songCountText;
+        TextButton sortButton;
 
         SongIndexEntry selectedSong;
 
@@ -70,6 +71,10 @@ namespace ChartPlayer
                 VerticalAlignment = EVerticalAlignment.Center,
                 TextColor = new UIColor(160, 170, 190)
             });
+            header.Children.Add(sortButton = new TextButton("Sort: Recently played")
+            {
+                VerticalAlignment = EVerticalAlignment.Center
+            });
             header.Children.Add(new UIElement { HorizontalAlignment = EHorizontalAlignment.Stretch });
             header.Children.Add(new TextBlock("Esc: Back")
             {
@@ -86,6 +91,7 @@ namespace ChartPlayer
             ItemDisplayColum<SongIndexEntry> titleColumn = new ItemDisplayColum<SongIndexEntry>
             {
                 DisplayName = "Album - Song",
+                PropertyName = "SongName",
                 ValueFunc = delegate (SongIndexEntry entry)
                 {
                     return string.IsNullOrWhiteSpace(entry.AlbumName) ? entry.SongName : entry.AlbumName + " - " + entry.SongName;
@@ -147,6 +153,20 @@ namespace ChartPlayer
                 RequestedDisplayWidth = width,
                 SecondarySortColumn = artistColumn
             });
+
+            SongList.ShowColumnHeaders = false;
+            SongList.ListDisplay.FontScale = 2.8f;
+            SongList.ListDisplay.ItemDisplayAction = DrawSongCard;
+
+            sortButton.ClickAction = delegate
+            {
+                var options = new List<MenuItem>();
+                AddSortOption(options, "Recently played", "Last Play");
+                AddSortOption(options, "Title", "SongName");
+                AddSortOption(options, "Artist", "Artist");
+                AddSortOption(options, "Length", "Length");
+                Layout.Current.ShowPopup(new Menu(options), sortButton.ContentBounds.Center);
+            };
 
             bottomInterface = new Frame
             {
@@ -599,6 +619,66 @@ namespace ChartPlayer
         {
             foreach ((ESongInstrumentType type, TextButton button) in instrumentButtons)
                 button.SetPressed(type == CurrentInstrument);
+        }
+
+        void AddSortOption(List<MenuItem> options, string label, string columnName)
+        {
+            options.Add(new ContextMenuItem
+            {
+                Text = label,
+                AfterCloseAction = delegate
+                {
+                    SongList.SetSortColumn(columnName);
+                    SongList.Sort();
+                    sortButton.Text = "Sort: " + label;
+                }
+            });
+        }
+
+        void DrawSongCard(int index, SongIndexEntry song, float x, float y)
+        {
+            UITheme theme = Layout.Current.Theme;
+            float scale = 0.9f;
+            float coverSize = 48;
+            float textX = x + coverSize + 12;
+            float lineHeight = 17;
+            float textWidth = SongList.ListDisplay.ContentBounds.Width - coverSize - 72;
+            float rowHeight = SongList.ListDisplay.Font.SpriteFont.LineSpacing * SongList.ListDisplay.FontScale;
+
+            UIColor cardColor = (index == SongList.ListDisplay.LastSelectedItem)
+                ? ChartPlayerGame.PanelBackgroundColorLight
+                : ChartPlayerGame.PanelBackgroundColor;
+            Layout.Current.GraphicsContext.DrawRectangle(
+                new RectF(x, y, SongList.ListDisplay.ContentBounds.Width - 4, rowHeight - 3), cardColor);
+
+            Layout.Current.GraphicsContext.DrawRectangle(
+                new RectF(x + 2, y + 2, coverSize, coverSize), ChartPlayerGame.PanelBackgroundColorLight);
+            string initial = string.IsNullOrEmpty(song.SongName) ? "♪" : song.SongName.Substring(0, 1).ToUpperInvariant();
+            Layout.Current.GraphicsContext.DrawText(initial, SongList.ListDisplay.Font,
+                (int)(x + 19), (int)(y + 15), theme.Text, 1.2f);
+
+            string title = string.IsNullOrWhiteSpace(song.AlbumName)
+                ? (song.SongName ?? "Unknown song")
+                : song.AlbumName + " - " + song.SongName;
+            int maxCharacters = Math.Max(12, (int)(textWidth / 8));
+            if (title.Length > maxCharacters)
+                title = title.Substring(0, maxCharacters - 1) + "…";
+
+            Layout.Current.GraphicsContext.DrawText(title, SongList.ListDisplay.Font,
+                (int)textX, (int)y, theme.Text, scale);
+            Layout.Current.GraphicsContext.DrawText(song.ArtistName ?? "", SongList.ListDisplay.Font,
+                (int)textX, (int)(y + lineHeight), theme.MutedText, scale);
+
+            int plays = song.Stats[(int)CurrentInstrument]?.NumPlays ?? 0;
+            string length = TimeSpan.FromSeconds(song.LengthSeconds).ToString("m\\:ss");
+            string metadata = "Played: " + plays + "    " + length + "    " + GetSongTuning(song);
+            Layout.Current.GraphicsContext.DrawText(metadata, SongList.ListDisplay.Font,
+                (int)textX, (int)(y + lineHeight * 2), new UIColor(125, 190, 220), scale);
+
+            float favoriteX = x + SongList.ListDisplay.ContentBounds.Width - 36;
+            UIColor favoriteColor = song.HasTag("*", CurrentInstrument) ? theme.Accent : theme.MutedText;
+            Layout.Current.GraphicsContext.DrawText("♥", SongList.ListDisplay.Font,
+                (int)favoriteX, (int)(y + 14), favoriteColor, 1.0f);
         }
 
         public void Play()
@@ -1074,11 +1154,19 @@ namespace ChartPlayer
 
         public override void DrawItemContents(int item, float x, float y)
         {
+            if (ItemDisplayAction != null)
+            {
+                ItemDisplayAction(item, (T)Items[item], x, y);
+                return;
+            }
+
             foreach (ItemDisplayColum<T> column in parentDisplay.DisplayColumns)
             {
                 Layout.Current.GraphicsContext.DrawText(column.GetDisplayValue((T)Items[item]), Font, (int)(x + column.DisplayOffset), (int)y, TextColor, FontScale);
             }
         }
+
+        public Action<int, T, float, float> ItemDisplayAction { get; set; }
     }
 
     public class MultiColumnItemDisplay<T> : Dock
@@ -1092,6 +1180,11 @@ namespace ChartPlayer
         List<T> items;
         Dock topDock;
         HorizontalStack headerStack;
+        public bool ShowColumnHeaders
+        {
+            get { return topDock.Visible; }
+            set { topDock.Visible = value; }
+        }
 
         public MultiColumnItemDisplay(UIColor backgroundColor)
         {
@@ -1269,6 +1362,9 @@ namespace ChartPlayer
 
         public void SetSortColumn(ItemDisplayColum<T> column, bool toggleReverse)
         {
+            if (column == null)
+                return;
+
             if (toggleReverse && (column == CurrentSortColumn))
             {
                 CurrentSortReverse = !CurrentSortReverse;
