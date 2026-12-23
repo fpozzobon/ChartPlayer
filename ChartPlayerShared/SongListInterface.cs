@@ -10,12 +10,13 @@ using System.Collections.Concurrent;
 
 namespace ChartPlayer
 {
-    public class SongListDisplay : HorizontalStack, IPopup, IMidiHandler
+    public class SongListDisplay : VerticalStack, IPopup, IMidiHandler
     {
         public Action CloseAction { get; set; }
         public ESongInstrumentType CurrentInstrument { get; private set; } = ESongInstrumentType.LeadGuitar;
 
         public MultiColumnItemDisplay<SongIndexEntry> SongList { get; private set; }
+        TextBlock songCountText;
 
         SongIndexEntry selectedSong;
 
@@ -48,13 +49,49 @@ namespace ChartPlayer
             HorizontalAlignment = EHorizontalAlignment.Stretch;
             VerticalAlignment = EVerticalAlignment.Stretch;
 
-            SongList = new MultiColumnItemDisplay<SongIndexEntry>(UIColor.Black);
+            HorizontalStack header = new HorizontalStack
+            {
+                HorizontalAlignment = EHorizontalAlignment.Stretch,
+                VerticalAlignment = EVerticalAlignment.Top,
+                DesiredHeight = 42,
+                Padding = new LayoutPadding(12, 6),
+                ChildSpacing = 10,
+                BackgroundColor = ChartPlayerGame.PanelBackgroundColorDarkest
+            };
+            Children.Add(header);
+
+            header.Children.Add(new TextBlock("Songs")
+            {
+                VerticalAlignment = EVerticalAlignment.Center,
+                TextColor = ChartPlayerGame.PanelForegroundColor
+            });
+            header.Children.Add(songCountText = new TextBlock("0 songs")
+            {
+                VerticalAlignment = EVerticalAlignment.Center,
+                TextColor = new UIColor(160, 170, 190)
+            });
+            header.Children.Add(new UIElement { HorizontalAlignment = EHorizontalAlignment.Stretch });
+            header.Children.Add(new TextBlock("Esc: Back")
+            {
+                VerticalAlignment = EVerticalAlignment.Center,
+                TextColor = new UIColor(160, 170, 190)
+            });
+
+            SongList = new MultiColumnItemDisplay<SongIndexEntry>(ChartPlayerGame.PanelBackgroundColorDark);
 
             Children.Add(SongList);
 
             SongList.ListDisplay.SelectAction = SongSelected;
 
-            ItemDisplayColum<SongIndexEntry> titleColumn = new ItemDisplayColum<SongIndexEntry> { DisplayName = "Title", PropertyName = "SongName" };
+            ItemDisplayColum<SongIndexEntry> titleColumn = new ItemDisplayColum<SongIndexEntry>
+            {
+                DisplayName = "Album - Song",
+                ValueFunc = delegate (SongIndexEntry entry)
+                {
+                    return string.IsNullOrWhiteSpace(entry.AlbumName) ? entry.SongName : entry.AlbumName + " - " + entry.SongName;
+                },
+                SortValueFunc = delegate (SongIndexEntry entry) { return entry.SongName ?? ""; }
+            };
             ItemDisplayColum<SongIndexEntry> artistColumn = new ItemDisplayColum<SongIndexEntry> { DisplayName = "Artist", PropertyName = "ArtistName", SecondarySortColumn = titleColumn };
 
             SongList.AddColumn(titleColumn);
@@ -64,13 +101,6 @@ namespace ChartPlayer
                 DisplayName = "Parts",
                 PropertyName = "Arrangements",
                 RequestedDisplayWidth = 80,
-                SecondarySortColumn = artistColumn
-            });
-            SongList.AddColumn(new ItemDisplayColum<SongIndexEntry>
-            {
-                DisplayName = "Diff",
-                ValueFunc = delegate (SongIndexEntry entry) { return entry.SongDifficulty[(int)CurrentInstrument].ToString("0.0"); },
-                RequestedDisplayWidth = 40,
                 SecondarySortColumn = artistColumn
             });
             SongList.AddColumn(new ItemDisplayColum<SongIndexEntry>
@@ -87,6 +117,13 @@ namespace ChartPlayer
                 ValueFunc = delegate (SongIndexEntry entry) { return (entry.Stats[(int)CurrentInstrument] == null) ? 0 : entry.Stats[(int)CurrentInstrument].NumPlays; },
                 RequestedDisplayWidth = 50,
                 StartReversed = true,
+                SecondarySortColumn = artistColumn
+            });
+            SongList.AddColumn(new ItemDisplayColum<SongIndexEntry>
+            {
+                DisplayName = "Favorite",
+                ValueFunc = delegate (SongIndexEntry entry) { return entry.HasTag("*", CurrentInstrument) ? "♥" : ""; },
+                RequestedDisplayWidth = 45,
                 SecondarySortColumn = artistColumn
             });
             SongList.AddColumn(new ItemDisplayColum<SongIndexEntry>
@@ -311,7 +348,7 @@ namespace ChartPlayer
             };
             filterStack.Children.Add(globalTagButton);
 
-            SongList.SetSortColumn("Artist");
+            SongList.SetSortColumn("Last Play");
 
             CloseAction = Close;
         }
@@ -362,6 +399,12 @@ namespace ChartPlayer
         public override void HandleInput(InputManager inputManager)
         {
             base.HandleInput(inputManager);
+
+            if (inputManager.WasPressed("Exit"))
+            {
+                CloseAction?.Invoke();
+                return;
+            }
 
             if (searchBox != null)
             {
@@ -419,6 +462,9 @@ namespace ChartPlayer
 
             if ((allSongs == null) || (allSongs.Count == 0))
             {
+                if (songCountText != null)
+                    songCountText.Text = "0 songs";
+
                 SongList.SetItems(allSongs);
 
                 return;
@@ -480,6 +526,9 @@ namespace ChartPlayer
             }
 
             currentSongs = songs.ToList();
+
+            if (songCountText != null)
+                songCountText.Text = currentSongs.Count + " / " + allSongs.Count + " songs";
 
             SongList.SetItems(currentSongs);
 
@@ -571,11 +620,101 @@ namespace ChartPlayer
             else
             {
                 selectedSong = currentSongs[index];
-
-                songDisplayStack.Visible = true;
-
                 UpdateSelectedSongDisplay();
+                ShowSongDetails(selectedSong);
             }
+        }
+
+        void ShowSongDetails(SongIndexEntry song)
+        {
+            UITheme theme = Layout.Current.Theme;
+            VerticalStack contents = new VerticalStack
+            {
+                ChildSpacing = 5,
+                HorizontalAlignment = EHorizontalAlignment.Center
+            };
+
+            BackgroundImage jacket = new BackgroundImage
+            {
+                DesiredWidth = 240,
+                DesiredHeight = 240,
+                HorizontalAlignment = EHorizontalAlignment.Center
+            };
+            jacket.LoadImage(songIndex.GetAlbumPath(song));
+            contents.Children.Add(jacket);
+
+            contents.Children.Add(new TextBlock(song.SongName ?? "Unknown song")
+            {
+                HorizontalAlignment = EHorizontalAlignment.Center,
+                TextColor = theme.Text,
+                TextFont = theme.Font
+            });
+            contents.Children.Add(new TextBlock(song.AlbumName ?? "")
+            {
+                HorizontalAlignment = EHorizontalAlignment.Center,
+                TextColor = theme.MutedText,
+                TextFont = theme.SmallFont
+            });
+            contents.Children.Add(new TextBlock(song.ArtistName ?? "")
+            {
+                HorizontalAlignment = EHorizontalAlignment.Center,
+                TextColor = theme.MutedText,
+                TextFont = theme.SmallFont
+            });
+
+            string duration = TimeSpan.FromSeconds(song.LengthSeconds).ToString("m\\:ss");
+            int plays = song.Stats[(int)CurrentInstrument]?.NumPlays ?? 0;
+            contents.Children.Add(new TextBlock("Played: " + plays + "  ·  " + duration + "  ·  " + GetSongTuning(song))
+            {
+                HorizontalAlignment = EHorizontalAlignment.Center,
+                TextColor = theme.MutedText,
+                TextFont = theme.SmallFont
+            });
+
+            TextToggleButton favorite = new TextToggleButton("♥ Favorite", "♡ Favorite")
+            {
+                HorizontalAlignment = EHorizontalAlignment.Center
+            };
+            favorite.SetPressed(song.HasTag("*", CurrentInstrument));
+            favorite.ClickAction = delegate
+            {
+                SongStatsEntry stats = songIndex.GetSongStats(song, CurrentInstrument);
+                if (favorite.IsPressed)
+                    stats.AddTag("*");
+                else
+                    stats.RemoveTag("*");
+                songIndex.SaveStats(CurrentInstrument);
+                songFavoriteButton.SetPressed(favorite.IsPressed);
+            };
+            contents.Children.Add(favorite);
+
+            SongDetailsDialog dialog = new SongDetailsDialog(contents);
+            SongData data = songIndex.GetSongData(song);
+            foreach (SongInstrumentPart part in data.InstrumentParts.Where(p => p.InstrumentType == CurrentInstrument))
+            {
+                string partName = part.InstrumentName;
+                dialog.AddInput(new DialogInput
+                {
+                    Text = "Play" + (string.IsNullOrEmpty(partName) ? "" : " \"" + partName + "\""),
+                    IsPrimary = true,
+                    CloseOnInput = true,
+                    Action = delegate
+                    {
+                        Close();
+                        SongPlayerInterface.Instance.SetSong(song, CurrentInstrument, partName);
+                    }
+                });
+            }
+            dialog.AddInput(new DialogInput { Text = "Back", CloseOnInput = true, IsCancel = true });
+
+            Layout.Current.ShowPopup(dialog);
+        }
+
+        string GetSongTuning(SongIndexEntry song)
+        {
+            string propertyName = CurrentInstrument + "Tuning";
+            var property = typeof(SongIndexEntry).GetProperty(propertyName);
+            return (property == null ? song.LeadGuitarTuning : property.GetValue(song))?.ToString() ?? "";
         }
 
         void UpdateTagFilter()
@@ -834,6 +973,14 @@ namespace ChartPlayer
                     }
                 }
             }
+        }
+    }
+
+    class SongDetailsDialog : InputDialog
+    {
+        public SongDetailsDialog(UIElement contents)
+        {
+            SetContents(contents);
         }
     }
 
