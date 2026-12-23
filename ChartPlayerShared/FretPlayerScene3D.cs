@@ -103,10 +103,25 @@ namespace ChartPlayer
         List<MissFlash> missFlashes = new List<MissFlash>();
         struct HitFlash { public float Fret; public int String; public float HitTime; public float Duration; }
         List<HitFlash> hitFlashes = new List<HitFlash>();
+
+        struct HitSpark
+        {
+            public float Fret;
+            public int String;
+            public float SpawnTime;
+            public float Duration;
+            public float DriftX;
+            public float DriftY;
+            public float Phase;
+        }
+
+        List<HitSpark> hitSparks = new List<HitSpark>();
+        Random sparkRng = new Random();
         Dictionary<float, float> noteHitTimingError = new Dictionary<float, float>();
 
         // Timing tolerance (seconds) for early/late classification
         const float TimingOnTime = 0.05f;
+        const float effectOpacity = 0.35f;
         SongNote? currentChordNote;
         SongNote? currentFingerNote;
         bool currentChordDetected;
@@ -320,7 +335,7 @@ namespace ChartPlayer
                     handPositionColor.A = 48;
 
                     UIColor handPositionBorderColor = new UIColor(0.45f, 0.82f, 1.0f, 1.0f);
-                    handPositionBorderColor.A = 220;
+                    handPositionBorderColor.A = (byte)(220 * effectOpacity);
 
                     List<SongNote> allNotes = player.SongInstrumentNotes.Notes;
 
@@ -502,6 +517,26 @@ namespace ChartPlayer
                                     String = note.String,
                                     HitTime = currentTime
                                 });
+
+                                // Spawn inside if (isDetected && (notesDetected[pos] != 1))
+                                float baseFret = note.Fret == 0 ? (note.HandFret + 1.5f) : note.Fret;
+
+                                for (int s = 0; s < 10; s++)
+                                {
+                                    double angle = (Math.PI * 2.0 * s / 10.0) + ((sparkRng.NextDouble() - 0.5) * 0.35);
+                                    float speed = 0.9f + ((float)sparkRng.NextDouble() * 1.1f);
+
+                                    hitSparks.Add(new HitSpark()
+                                    {
+                                        Fret = baseFret,
+                                        String = note.String,
+                                        SpawnTime = currentTime,
+                                        Duration = 0.65f + ((float)sparkRng.NextDouble() * 0.35f),
+                                        DriftX = (float)Math.Cos(angle) * speed,
+                                        DriftY = ((float)Math.Sin(angle) * speed * 1.4f) + 0.8f,
+                                        Phase = (float)(sparkRng.NextDouble() * Math.PI * 2.0)
+                                    });
+                                }
                             }
                         }
 
@@ -654,7 +689,7 @@ namespace ChartPlayer
                         }
 
                         // Draw missed-note feedback: red X flashes fading over ~0.6s
-                        UIImage px = Layout.Current.GetImage("SingleWhitePixel");
+                        UIImage px = Layout.Current.GetImage("NoteMute");
                         const float missDuration = 1.1f;
 
                         for (int i = missFlashes.Count - 1; i >= 0; i--)
@@ -673,7 +708,7 @@ namespace ChartPlayer
                             float alpha = (float)Math.Pow(1.0f - progress, 1.35f);
 
                             UIColor redFlash = UIColor.Red;
-                            redFlash.A = (byte)(alpha * 255);
+                            redFlash.A = (byte)(alpha * 255 * effectOpacity);
 
                             float fretX = mf.Fret - 0.5f;
                             float height = GetStringHeight(GetStringOffset(mf.String));
@@ -683,7 +718,7 @@ namespace ChartPlayer
 
 
                         // Draw hit flashes
-                        UIImage glowPx = Layout.Current.GetImage("SingleWhitePixel");
+                        UIImage glowPx = Layout.Current.GetImage("GuitarDetected");
                         const float fadeTail = 0.85f;
 
                         for (int i = hitFlashes.Count - 1; i >= 0; i--)
@@ -708,13 +743,82 @@ namespace ChartPlayer
                             UIColor burstColor = (hf.String >= 0 && hf.String < numStrings)
                                 ? GetStringColor(hf.String)
                                 : UIColor.White;
-                            burstColor.A = (byte)(alpha * 220);
+                            burstColor.A = (byte)(alpha * 220 * effectOpacity);
 
                             float fretX = hf.Fret - 0.5f;
                             float baseY = GetStringHeight(GetStringOffset(hf.String));
 
                             DrawVerticalImage(glowPx, fretX, currentTime, baseY, burstColor, 0.08f + (easedGrow * 0.10f));
                         }
+                        
+                        // Draw right after the hitFlashes loop inside if (DisplayNotes)
+                        UIImage sparkPx = Layout.Current.GetImage("GuitarDetected");
+                        const float sizeMult = 0.45f;
+                        const int starPoints = 5;
+                        const int stepsPerRay = 4;
+
+                        for (int i = hitSparks.Count - 1; i >= 0; i--)
+                        {
+                            HitSpark sp = hitSparks[i];
+                            float age = currentTime - sp.SpawnTime;
+
+                            if (age < 0 || age > sp.Duration)
+                            {
+                                hitSparks.RemoveAt(i);
+                                continue;
+                            }
+
+                            float progress = age / sp.Duration;
+                            float easedOut = 1.0f - ((1.0f - progress) * (1.0f - progress));
+                            float fade = 1.0f - progress;
+                            float twinkle = 0.55f + (0.45f * (float)Math.Sin((age * 32.0f) + sp.Phase));
+
+                            UIColor baseColor = (sp.String >= 0 && sp.String < numStrings)
+                                ? GetStringColor(sp.String)
+                                : UIColor.White;
+
+                            UIColor sparkColor = UIColor.Lerp(baseColor, UIColor.White, 0.75f);
+                            sparkColor.A = (byte)(Math.Min(1.0f, fade * 1.25f) * twinkle * 255 * effectOpacity);
+                            UIColor whiteCore = UIColor.White;
+                            whiteCore.A = sparkColor.A;
+
+                            float sparkFret = (sp.Fret - 0.5f) + (sp.DriftX * easedOut);
+                            float sparkY = GetStringHeight(GetStringOffset(sp.String)) + (sp.DriftY * easedOut);
+
+                            float rayFret = (0.075f + (0.095f * twinkle * fade)) * sizeMult;
+                            float rayY = rayFret * 10.0f;
+                            float coreScale = (0.015f + (0.012f * twinkle * fade)) * sizeMult;
+
+                            // Bright center core
+                            DrawVerticalImage(sparkPx, sparkFret, currentTime, sparkY, whiteCore, coreScale);
+
+                            // 5 tapered rays spaced 72 degrees apart, top point straight up
+                            for (int p = 0; p < starPoints; p++)
+                            {
+                                double angle = (-Math.PI * 0.5) + (p * Math.PI * 2.0 / starPoints) + (age * 1.2f) + sp.Phase;
+                                float dirX = (float)Math.Cos(angle);
+                                float dirY = (float)Math.Sin(angle);
+
+                                for (int s = 1; s <= stepsPerRay; s++)
+                                {
+                                    float t = s / (float)stepsPerRay;
+                                    float taper = 1.0f - (t * t * 0.88f);
+
+                                    UIColor rayColor = UIColor.Lerp(whiteCore, sparkColor, t);
+                                    rayColor.A = (byte)(sparkColor.A * (1.0f - (t * 0.15f)));
+
+                                    DrawVerticalImage(
+                                        sparkPx,
+                                        sparkFret + (dirX * rayFret * t),
+                                        currentTime,
+                                        sparkY + (dirY * rayY * t),
+                                        rayColor,
+                                        coreScale * taper
+                                    );
+                                }
+                            }
+                        }
+
 
 
                     }
@@ -740,7 +844,7 @@ namespace ChartPlayer
             DrawVerticalText(numberStrings[fret], fret - 0.5f, 0, timeOffset, labelColor, scale);
         }
 
-        void DrawAnchorZone(int handFret, float fromTime, float toTime, UIColor fillColor, UIColor borderColor)
+        void DrawAnchorZone(int handFret, float fromTime, float toTime, UIColor fillColor, UIColor borderColor, float pulse = 0f)
         {
             UIImage px = Layout.Current.GetImage("SingleWhitePixel");
 
@@ -751,7 +855,18 @@ namespace ChartPlayer
             // Translucent blue anchor fill
             DrawFlatImage(px, leftEdge, rightEdge, fromTime, toTime, 0, fillColor);
 
-            // Bright left and right edge rails running down the timeline
+            // Outer pulse glow halo flanking each rail
+            if (pulse > 0.01f)
+            {
+                float glowHalfWidth = borderHalfWidth + 0.05f + (pulse * 0.14f);
+                UIColor glowColor = new UIColor(0.35f, 0.85f, 1.0f, 1.0f);
+                glowColor.A = (byte)(pulse * 115 * effectOpacity);
+
+                DrawFlatImage(px, leftEdge - glowHalfWidth, leftEdge + glowHalfWidth, fromTime, toTime, 0, glowColor);
+                DrawFlatImage(px, rightEdge - glowHalfWidth, rightEdge + glowHalfWidth, fromTime, toTime, 0, glowColor);
+            }
+
+            // Crisp left and right edge rails on top
             DrawFlatImage(px, leftEdge - borderHalfWidth, leftEdge + borderHalfWidth, fromTime, toTime, 0, borderColor);
             DrawFlatImage(px, rightEdge - borderHalfWidth, rightEdge + borderHalfWidth, fromTime, toTime, 0, borderColor);
         }
@@ -1033,6 +1148,7 @@ namespace ChartPlayer
                             ? UIColor.Green
                             : (timingError < 0 ? UIColor.Yellow : UIColor.Orange);
 
+                        detectedColor.A = (byte)(255 * effectOpacity);
                         DrawVerticalImage(Layout.Current.GetImage("GuitarDetected"), note.HandFret - 1, note.HandFret + 3, noteHeadTime, GetStringHeight(stringOffset), detectedColor, 0.06f);
                     }
 
@@ -1096,7 +1212,8 @@ namespace ChartPlayer
                             UIColor detectedColor = (Math.Abs(timingError) < TimingOnTime)
                                 ? UIColor.Green
                                 : (timingError < 0 ? UIColor.Yellow : UIColor.Orange);
-
+    
+                            detectedColor.A = 145;
                             DrawVerticalImage(Layout.Current.GetImage("GuitarDetected"), note.HandFret - 1, note.HandFret + 3, noteHeadTime, GetStringHeight(stringOffset), detectedColor, 0.06f);
                         }
 
