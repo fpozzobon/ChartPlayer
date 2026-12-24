@@ -408,7 +408,13 @@ namespace ChartPlayer
 
         public override bool HandleTouch(in Touch touch)
         {
-            base.HandleTouch(touch);
+            if (base.HandleTouch(touch))
+                return true;
+
+            if ((touch.TouchState == ETouchState.Pressed) && !ContentBounds.Contains(touch.Position))
+            {
+                CloseAction?.Invoke();
+            }
 
             return true;
         }
@@ -1104,6 +1110,18 @@ namespace ChartPlayer
         public SongDetailsDialog(UIElement contents)
         {
             SetContents(contents);
+        }
+        public override bool HandleTouch(in Touch touch)
+{
+            if (base.HandleTouch(touch))
+                return true;
+
+            if ((touch.TouchState == ETouchState.Pressed) && !ContentBounds.Contains(touch.Position))
+            {
+                CloseAction?.Invoke();
+            }
+
+            return true;
         }
     }
 
