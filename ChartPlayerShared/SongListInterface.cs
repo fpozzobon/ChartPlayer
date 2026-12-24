@@ -11,6 +11,7 @@ using System.Collections.Concurrent;
 
 namespace ChartPlayer
 {
+
     public class SongListDisplay : VerticalStack, IPopup, IMidiHandler
     {
         public Action CloseAction { get; set; }
@@ -47,6 +48,145 @@ namespace ChartPlayer
         Frame bottomInterface;
         bool filterByInstrument = true;
         Dictionary<string, UIImage> albumImageCache = new Dictionary<string, UIImage>();
+        TunerInterface songTuner;
+        Frame tunerCorner;
+        DateTime lastTunerUpdate = DateTime.MinValue;
+        SongDetailsDialog activeDetailsDialog;
+        void ShowSongTuner(SongIndexEntry song, SongDetailsDialog dialog)
+        {
+            bool isBass = (CurrentInstrument == ESongInstrumentType.BassGuitar);
+            bool isTunable = isBass ||
+                (CurrentInstrument == ESongInstrumentType.LeadGuitar) ||
+                (CurrentInstrument == ESongInstrumentType.RhythmGuitar);
+
+            if (!isTunable)
+            {
+                if (tunerCorner != null)
+                    tunerCorner.Visible = false;
+                return;
+            }
+
+            SongData data = songIndex.GetSongData(song);
+            SongInstrumentPart part = data?.InstrumentParts?
+                .FirstOrDefault(p => p.InstrumentType == CurrentInstrument);
+
+            if (part?.Tuning == null)
+            {
+                if (tunerCorner != null)
+                    tunerCorner.Visible = false;
+                return;
+            }
+
+            if (songTuner == null)
+            {
+                songTuner = new TunerInterface();
+                tunerCorner = new Frame
+                {
+                    HorizontalAlignment = EHorizontalAlignment.Left,
+                    VerticalAlignment = EVerticalAlignment.Bottom,
+                    Padding = new LayoutPadding(16, 16),
+                    Content = songTuner
+                };
+            }
+
+            // Detach from any previous dialog instance before attaching to the new one
+            if (activeDetailsDialog != null && activeDetailsDialog != dialog)
+            {
+                activeDetailsDialog.Children.Remove(tunerCorner);
+            }
+
+            activeDetailsDialog = dialog;
+            tunerCorner.Visible = true;
+            if (!dialog.Children.Contains(tunerCorner))
+            {
+                dialog.Children.Add(tunerCorner);
+            }
+            dialog.TunerCorner = tunerCorner;
+
+            lastTunerUpdate = DateTime.MinValue;
+            songTuner.SetSongTuning(
+                part.Tuning.StringSemitoneOffsets,
+                (float)data.A440CentsOffset,
+                userSemitoneOffset: 0,
+                isBass: isBass);
+            songTuner.SetSongTuning(
+            part.Tuning.StringSemitoneOffsets,
+            (float)data.A440CentsOffset,
+            userSemitoneOffset: 0,
+            isBass: isBass);
+        }
+
+        void CloseSongTuner()
+        {
+            StopPreviewDetector();
+            if (songTuner != null)
+            {
+                songTuner = null;
+            }
+        }
+
+        NoteDetector previewNoteDetector;
+        public static NoteDetector SongListNoteDetector { get; private set; }
+        Thread previewDetectThread;
+
+        void EnsureSongListDetector(bool isBass)
+        {
+            if (FretPlayerScene3D.ActiveNoteDetector != null)
+                return;
+
+            if (SongListNoteDetector == null)
+            {
+                var detector = new NoteDetector((int)ChartPlayerGame.Instance.Plugin.Host.SampleRate)
+                {
+                    MaxFrequency = isBass ? 330 : 2637
+                };
+                SongListNoteDetector = detector;
+                previewDetectThread = new Thread(new ThreadStart(detector.Run))
+                {
+                    Name = "SongListNoteDetect"
+                };
+                previewDetectThread.Start();
+            }
+
+            SongListNoteDetector.MaxFrequency = isBass ? 330 : 2637;
+        }
+
+        DateTime lastPitchDebugLog = DateTime.MinValue;
+        float GetCurrentPitchHz(bool isBass)
+        {
+            NoteDetector detector = FretPlayerScene3D.ActiveNoteDetector ?? SongListNoteDetector;
+            if (detector == null)
+            {
+                EnsureSongListDetector(isBass);
+                detector = SongListNoteDetector;
+            }
+
+            if (detector == null)
+                return 0f;
+
+            detector.MaxFrequency = isBass ? 330 : 2637;
+            return detector.CurrentPitch;
+        }
+
+
+        void StopPreviewDetector()
+        {
+            NoteDetector detector = SongListNoteDetector;
+            SongListNoteDetector = null;
+
+            if (detector != null)
+            {
+                detector.Stop();
+            }
+            if (previewNoteDetector != null)
+            {
+                previewNoteDetector.Stop();
+                previewDetectThread?.Join();
+                previewNoteDetector = null;
+                previewDetectThread = null;
+            }
+        }
+
 
         public SongListDisplay()
         {
@@ -383,6 +523,7 @@ namespace ChartPlayer
         {
             ChartPlayerGame.Instance.Plugin.MidiHandler = midiHandlerBak;
 
+            CloseSongTuner();
             Layout.Current.ClosePopup(this);
         }
 
@@ -776,7 +917,15 @@ namespace ChartPlayer
             };
             contents.Children.Add(favorite);
 
-            SongDetailsDialog dialog = new SongDetailsDialog(contents);
+            SongDetailsDialog dialog = new SongDetailsDialog(contents)
+            {
+                HorizontalAlignment = EHorizontalAlignment.Stretch,
+                VerticalAlignment = EVerticalAlignment.Stretch,
+                DetailsCard = contents
+            };
+            contents.HorizontalAlignment = EHorizontalAlignment.Center;
+            contents.VerticalAlignment = EVerticalAlignment.Center;
+
             SongData data = songIndex.GetSongData(song);
             foreach (SongInstrumentPart part in data.InstrumentParts.Where(p => p.InstrumentType == CurrentInstrument))
             {
@@ -795,6 +944,7 @@ namespace ChartPlayer
             }
             dialog.AddInput(new DialogInput { Text = "Back", CloseOnInput = true, IsCancel = true });
 
+            ShowSongTuner(song, dialog);
             Layout.Current.ShowPopup(dialog);
         }
 
@@ -1062,8 +1212,20 @@ namespace ChartPlayer
             return days + "d";
         }
 
+        DateTime lastAutoUpdate = DateTime.MinValue;
         protected override void DrawContents()
         {
+            if (songTuner != null && tunerCorner != null && tunerCorner.Visible)
+            {
+                songTuner.UpdateTuner(GetCurrentPitchHz(false));
+                DateTime now = DateTime.UtcNow;
+                if ((now - lastAutoUpdate).TotalMilliseconds >= 33.0)
+                {
+                    lastAutoUpdate = now;
+                    bool isBass = (CurrentInstrument == ESongInstrumentType.BassGuitar);
+                    songTuner.UpdateTuner(GetCurrentPitchHz(isBass));
+                }
+            }
             base.DrawContents();
         }
     }
@@ -1111,12 +1273,18 @@ namespace ChartPlayer
         {
             SetContents(contents);
         }
+        public UIElement DetailsCard { get; set; }
+        public UIElement TunerCorner { get; set; }
+
         public override bool HandleTouch(in Touch touch)
-{
+        {
             if (base.HandleTouch(touch))
                 return true;
 
-            if ((touch.TouchState == ETouchState.Pressed) && !ContentBounds.Contains(touch.Position))
+            bool inCard = DetailsCard != null && DetailsCard.ContentBounds.Contains(touch.Position);
+            bool inTuner = TunerCorner != null && TunerCorner.Visible && TunerCorner.ContentBounds.Contains(touch.Position);
+
+            if ((touch.TouchState == ETouchState.Pressed) && !inCard && !inTuner)
             {
                 CloseAction?.Invoke();
             }

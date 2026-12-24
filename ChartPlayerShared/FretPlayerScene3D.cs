@@ -70,6 +70,7 @@ namespace ChartPlayer
         public bool DisplayNotes { get; set; } = true;
         public float DetectSemitoneOffset { get; set; } = 0;
         public NoteDetector NoteDetector { get; private set; }
+        public static NoteDetector ActiveNoteDetector { get; private set; }
         public int CapoFret { get; set; } = 0;
 
         float targetFocusFret = 2;
@@ -224,6 +225,7 @@ namespace ChartPlayer
             }
 
             NoteDetector = new NoteDetector((int)ChartPlayerGame.Instance.Plugin.Host.SampleRate);
+            ActiveNoteDetector = NoteDetector;
             NoteDetector.MaxFrequency = (numStrings == 6) ? 2637 : 330;
 
             noteDetectThread = new Thread(new ThreadStart(NoteDetector.Run));
@@ -316,6 +318,8 @@ namespace ChartPlayer
 
         public override void Stop()
         {
+            if (ActiveNoteDetector == NoteDetector)
+                ActiveNoteDetector = null;
             NoteDetector.Stop();
             noteDetectThread.Join();
         }
