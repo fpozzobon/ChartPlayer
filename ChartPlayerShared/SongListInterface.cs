@@ -38,7 +38,7 @@ namespace ChartPlayer
         TextToggleButton songFavoriteButton;
         HorizontalStack tagStack;
         HorizontalStack arrangementStack;
-        DialogInputStack buttonInputStack;
+        DialogInputStack headerInputStack;
         TextBox searchBox;
         string currentSearchText = "";
         string currentFilterMode = "All";
@@ -64,6 +64,49 @@ namespace ChartPlayer
             };
             Children.Add(header);
 
+            HorizontalStack buttonStack = new HorizontalStack
+            {
+                VerticalAlignment = EVerticalAlignment.Center,
+                Padding = new LayoutPadding(0, 5),
+                ChildSpacing = 2
+            };
+
+            headerInputStack = new DialogInputStack(this, buttonStack);
+            
+            headerInputStack.AddInput(new DialogInput { Text = "ReScan", Action = delegate { SongPlayerInterface.Instance.RescanSongIndex(); } });
+            headerInputStack.AddInput(new DialogInput
+            {
+                Text = "?",
+                Action = delegate
+                {
+                    Layout.Current.ShowPopup(new HelpDialog(
+                        new HelpSection("Choosing a song")
+                            .Add("Click", "Select (again to play)")
+                            .Add("Enter", "Play")
+                            .Add("Play", "Play that arrangement")
+                            .Add("Lead ... Keys", "Songs for that instrument")
+                            .Add("ReScan", "Find new songs"),
+                        new HelpSection("Moving through the list")
+                            .Add("Drag, wheel", "Scroll")
+                            .Add("Up / Down", "Previous / next")
+                            .Add("PgUp / PgDn", "Page up / down")
+                            .Add("Home / End", "First / last")
+                            .Add("Tom 1 / Tom 2", "Page up / down (drums)")
+                            .Add("Column title", "Sort (again to reverse)"),
+                        new HelpSection("Columns")
+                            .Add("Parts", "Instruments in the song")
+                            .Add("Diff, Plays", "For this instrument")
+                            .Add("Tuning", "C2: capo 2. *: not A440"),
+                        new HelpSection("Favorites and tags")
+                            .Add("* or Shift+8", "Favorite on / off")
+                            .Add("+Tag", "Add a tag")
+                            .Add("Tag", "Click to remove")
+                            .Add("Filter", "Favorites or a tag only")
+                            .Add("Instrument", "This instrument's tags, or all")));
+                }
+            });
+            header.Children.Add(buttonStack);
+
             header.Children.Add(new TextBlock("Songs")
             {
                 VerticalAlignment = EVerticalAlignment.Center,
@@ -75,12 +118,8 @@ namespace ChartPlayer
                 TextColor = new UIColor(160, 170, 190)
             });
             header.Children.Add(new UIElement { HorizontalAlignment = EHorizontalAlignment.Stretch });
+
             header.Children.Add(sortDropdown = CreateSortDropdown());
-            header.Children.Add(new TextBlock("Esc: Back")
-            {
-                VerticalAlignment = EVerticalAlignment.Center,
-                TextColor = new UIColor(160, 170, 190)
-            });
 
             SongList = new MultiColumnItemDisplay<SongIndexEntry>(ChartPlayerGame.PanelBackgroundColorDark);
 
@@ -222,51 +261,6 @@ namespace ChartPlayer
             arrangementStack = new HorizontalStack { ChildSpacing = 2 };
             songInfoStack.Children.Add(arrangementStack);
 
-            HorizontalStack buttonStack = new HorizontalStack
-            {
-                HorizontalAlignment = EHorizontalAlignment.Stretch,
-                VerticalAlignment = EVerticalAlignment.Bottom,
-                Padding = new LayoutPadding(0, 5),
-                ChildSpacing = 2
-            };
-
-            buttonInputStack = new DialogInputStack(this, buttonStack);
-            bottomStack.Children.Add(buttonInputStack);
-
-            buttonInputStack.AddInput(new DialogInput { Text = "ReScan", Action = delegate { SongPlayerInterface.Instance.RescanSongIndex(); } });
-            buttonInputStack.AddInput(new DialogInput
-            {
-                Text = "?",
-                Action = delegate
-                {
-                    Layout.Current.ShowPopup(new HelpDialog(
-                        new HelpSection("Choosing a song")
-                            .Add("Click", "Select (again to play)")
-                            .Add("Enter", "Play")
-                            .Add("Play", "Play that arrangement")
-                            .Add("Lead ... Keys", "Songs for that instrument")
-                            .Add("ReScan", "Find new songs"),
-                        new HelpSection("Moving through the list")
-                            .Add("Drag, wheel", "Scroll")
-                            .Add("Up / Down", "Previous / next")
-                            .Add("PgUp / PgDn", "Page up / down")
-                            .Add("Home / End", "First / last")
-                            .Add("Tom 1 / Tom 2", "Page up / down (drums)")
-                            .Add("Column title", "Sort (again to reverse)"),
-                        new HelpSection("Columns")
-                            .Add("Parts", "Instruments in the song")
-                            .Add("Diff, Plays", "For this instrument")
-                            .Add("Tuning", "C2: capo 2. *: not A440"),
-                        new HelpSection("Favorites and tags")
-                            .Add("* or Shift+8", "Favorite on / off")
-                            .Add("+Tag", "Add a tag")
-                            .Add("Tag", "Click to remove")
-                            .Add("Filter", "Favorites or a tag only")
-                            .Add("Instrument", "This instrument's tags, or all")));
-                }
-            });
-            buttonInputStack.AddInput(new DialogInput { Text = "Close", Action = Close });
-
             // Bottom bar (mockup): instrument select, search, filter select, tuning select, tag select
             HorizontalStack bottomBar = new HorizontalStack
             {
@@ -370,12 +364,6 @@ namespace ChartPlayer
                 SetCurrentSongs();
             };
             bottomBar.Children.Add(tagSelect);
-
-            bottomBar.Children.Add(new TextBlock("Mouse wheel / \u2191\u2193 to scroll \u00b7 Enter to play")
-            {
-                VerticalAlignment = EVerticalAlignment.Center,
-                TextColor = new UIColor(160, 170, 190)
-            });
 
             SongList.SetSortColumn("Last Play");
 
@@ -1300,14 +1288,6 @@ namespace ChartPlayer
             {
                 DesiredHeight = 15
             });
-
-            HorizontalStack leftButtonStack = new HorizontalStack
-            {
-                HorizontalAlignment = EHorizontalAlignment.Stretch,
-                VerticalAlignment = EVerticalAlignment.Bottom,
-                Padding = new LayoutPadding(0, 5),
-                ChildSpacing = 2
-            };
         }
 
         public override void UpdateContentLayout()
