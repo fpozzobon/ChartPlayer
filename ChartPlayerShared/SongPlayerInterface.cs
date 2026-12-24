@@ -20,6 +20,8 @@ namespace ChartPlayer
         public float LoopMarkerEndSecond { get; set; } = -1;
 
         SongListDisplay songList = new SongListDisplay();
+        VerticalStack topStack;
+        VerticalStack bottomVstack;
         SongIndex songIndex;
 
         SongPlayer songPlayer;
@@ -136,7 +138,7 @@ namespace ChartPlayer
 
             songList.SetSongIndex(songIndex);
 
-            VerticalStack topStack = new VerticalStack()
+            topStack = new VerticalStack()
             {
                 HorizontalAlignment = EHorizontalAlignment.Stretch,
                 VerticalAlignment = EVerticalAlignment.Top,
@@ -175,7 +177,7 @@ namespace ChartPlayer
             };
             topStack.Children.Add(vocalText);
 
-            VerticalStack bottomVstack = new VerticalStack()
+            bottomVstack = new VerticalStack()
             {
                 HorizontalAlignment = EHorizontalAlignment.Stretch,
                 VerticalAlignment = EVerticalAlignment.Bottom,
@@ -544,6 +546,17 @@ namespace ChartPlayer
             ChartPlayerGame.Instance.Plugin.IsMouseVisible = true;
 
             Layout.Current.ShowPopup(songList);
+        }
+        public void ShowOptions()
+        {
+            ChartPlayerGame.Instance.Plugin.IsMouseVisible = true;
+
+            if (songPlayer != null && !songPlayer.Paused)
+            {
+                TogglePaused();
+            }
+
+            Layout.Current.ShowPopup(settingsInterface);
         }
 
         void ToggleNotes()

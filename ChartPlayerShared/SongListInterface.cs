@@ -244,6 +244,7 @@ namespace ChartPlayer
             headerInputStack = new DialogInputStack(this, buttonStack);
             
             headerInputStack.AddInput(new DialogInput { Text = "ReScan", Action = delegate { SongPlayerInterface.Instance.RescanSongIndex(); } });
+            headerInputStack.AddInput(new DialogInput { Text = "Options", Action = delegate { SongPlayerInterface.Instance.ShowOptions(); } });
             headerInputStack.AddInput(new DialogInput
             {
                 Text = "?",
