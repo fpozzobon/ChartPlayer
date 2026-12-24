@@ -152,7 +152,36 @@ namespace ChartPlayer
             SongListNoteDetector.MaxFrequency = isBass ? 330 : 2637;
         }
 
-        DateTime lastPitchDebugLog = DateTime.MinValue;
+        void RefreshTuningDropdown(List<SongIndexEntry> _songs)
+        {
+            if (tuningSelect == null)
+                return;
+
+            List<(string, string)> tuningItems = new List<(string, string)>
+            {
+                ("All Tunings", "All")
+            };
+
+            foreach (string tuning in GetAvailableTunings(_songs))
+            {
+                tuningItems.Add((tuning, tuning));
+            }
+
+            int selectedIndex = 0;
+            if (!string.IsNullOrEmpty(currentTuning))
+            {
+                int match = tuningItems.FindIndex(item =>
+                    string.Equals(item.Item2, currentTuning, StringComparison.OrdinalIgnoreCase));
+
+                if (match >= 0)
+                    selectedIndex = match;
+                else
+                    currentTuning = null;
+            }
+
+            tuningSelect.SetItems(tuningItems, selectedIndex);
+        }
+
         float GetCurrentPitchHz(bool isBass)
         {
             NoteDetector detector = FretPlayerScene3D.ActiveNoteDetector ?? SongListNoteDetector;
@@ -480,7 +509,7 @@ namespace ChartPlayer
             // Tuning select: All Tunings, plus each tuning found in the songs
             tuningSelect = new DropDown<string>();
             List<(string, string)> tuningItems = new List<(string, string)> { ("All Tunings", "All") };
-            foreach (string tuning in GetAvailableTunings())
+            foreach (string tuning in GetAvailableTunings(allSongs))
                 tuningItems.Add((tuning, tuning));
             tuningSelect.SetItems(tuningItems, 0);
             tuningSelect.SelectAction = delegate
@@ -617,6 +646,7 @@ namespace ChartPlayer
 
             this.allSongs = songIndex.Songs;
 
+
             SetCurrentSongs();
 
             // UpdateTagFilter();
@@ -690,11 +720,6 @@ namespace ChartPlayer
                 songs = songs.Where(s => s.HasTag("*", CurrentInstrument));
             }
 
-            if (currentTuning != null)
-            {
-                songs = songs.Where(s => GetSongTuning(s) == currentTuning);
-            }
-
             switch (currentTagMode)
             {
                 case "TagFav":
@@ -708,6 +733,14 @@ namespace ChartPlayer
                     break;
             }
 
+            // before tunning is filtered out
+            RefreshTuningDropdown(songs.ToList());
+
+            if (currentTuning != null)
+            {
+                songs = songs.Where(s => GetSongTuning(s) == currentTuning);
+            }
+
             currentSongs = songs.ToList();
 
             if (songCountText != null)
@@ -716,6 +749,7 @@ namespace ChartPlayer
             SongList.SetItems(currentSongs);
 
             SongList.Sort();
+            
 
             int songIndex = -1;
 
@@ -1174,14 +1208,14 @@ namespace ChartPlayer
             return false;
         }
 
-        List<string> GetAvailableTunings()
+        List<string> GetAvailableTunings(List<SongIndexEntry> _songs)
         {
             List<string> tunings = new List<string>();
             HashSet<string> seen = new HashSet<string>();
 
-            if (allSongs != null)
+            if (_songs != null)
             {
-                foreach (SongIndexEntry s in allSongs)
+                foreach (SongIndexEntry s in _songs)
                 {
                     string tuning = GetSongTuning(s);
                     if (!string.IsNullOrEmpty(tuning) && seen.Add(tuning))
