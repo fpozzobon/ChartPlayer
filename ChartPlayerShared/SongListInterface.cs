@@ -36,6 +36,7 @@ namespace ChartPlayer
         TextBlock songTitleText;
         TextBlock songArtistText;
         TextBlock songAlbumText;
+        TextBlock songBestScoreText;
         TextToggleButton songFavoriteButton;
         HorizontalStack tagStack;
         HorizontalStack arrangementStack;
@@ -374,6 +375,7 @@ namespace ChartPlayer
             songInfoStack.Children.Add(songTitleText = new TextBlock());
             songInfoStack.Children.Add(songArtistText = new TextBlock());
             songInfoStack.Children.Add(songAlbumText = new TextBlock());
+            songInfoStack.Children.Add(songBestScoreText = new TextBlock());
 
             HorizontalStack favoriteStack = new HorizontalStack()
             {
@@ -636,8 +638,9 @@ namespace ChartPlayer
 
             IEnumerable<SongIndexEntry> songs = allSongs;
 
-            if ((currentSongs != null) && (currentSongs.Count > 0))
-                topSong = currentSongs[SongList.ListDisplay.CurrentTopItemIndex];
+            int topIdx = SongList.ListDisplay.CurrentTopItemIndex;
+            if (currentSongs != null && topIdx >= 0 && topIdx < currentSongs.Count)
+                topSong = currentSongs[topIdx];
 
             if (filterByInstrument)
             {
@@ -818,9 +821,16 @@ namespace ChartPlayer
             Layout.Current.GraphicsContext.DrawText(song.ArtistName ?? "", SongList.ListDisplay.Font,
                 (int)textX, (int)(y + lineHeight), theme.MutedText, scale);
 
-            int plays = song.Stats[(int)CurrentInstrument]?.NumPlays ?? 0;
+            var stats = song?.Stats;
+            int plays = (stats != null && index >= 0 && index < stats.Length)
+                ? stats[index]?.NumPlays ?? 0
+                : 0;
             string length = TimeSpan.FromSeconds(song.LengthSeconds).ToString("m\\:ss");
-            string metadata = "Played: " + plays + "    " + length + "    " + GetSongTuning(song);
+            SongStatsEntry bestStats = GetStats(song);
+            string bestScore = (bestStats != null && bestStats.BestTotalNotes > 0)
+                ? ((float)bestStats.BestDetectedNotes / (float)bestStats.BestTotalNotes * 100.0f).ToString("0") + "%"
+                : "—";
+            string metadata = "Played: " + plays + "    Best: " + bestScore + "    " + length + "    " + GetSongTuning(song);
             Layout.Current.GraphicsContext.DrawText(metadata, SongList.ListDisplay.Font,
                 (int)textX, (int)(y + lineHeight * 2), new UIColor(125, 190, 220), scale);
 
@@ -960,6 +970,13 @@ namespace ChartPlayer
             // Tag filtering is now handled by the tag select drop-down.
         }
 
+        SongStatsEntry GetStats(SongIndexEntry entry)
+        {
+            var stats = entry?.Stats;
+            int idx = (int)CurrentInstrument;
+            return (stats != null && idx >= 0 && idx < stats.Length) ? stats[idx] : null;
+        }
+
         void UpdateSelectedSongDisplay()
         {
             albumImage.LoadImage(songIndex.GetAlbumPath(selectedSong));
@@ -967,6 +984,16 @@ namespace ChartPlayer
             songTitleText.Text = selectedSong.SongName;
             songArtistText.Text = selectedSong.ArtistName;
             songAlbumText.Text = selectedSong.AlbumName;
+            SongStatsEntry bottomStats = GetStats(selectedSong);
+            if (bottomStats != null && bottomStats.BestTotalNotes > 0)
+            {
+                songBestScoreText.Text = "Best score: " + bottomStats.BestDetectedNotes + " / " + bottomStats.BestTotalNotes +
+                    " (" + ((float)bottomStats.BestDetectedNotes / (float)bottomStats.BestTotalNotes * 100.0f).ToString("0.0") + "%)";
+            }
+            else
+            {
+                songBestScoreText.Text = "Best score: —";
+            }
             songFavoriteButton.SetPressed(selectedSong.HasTag("*", CurrentInstrument));
             songFavoriteButton.ClickAction = delegate
             {
