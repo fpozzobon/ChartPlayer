@@ -45,7 +45,7 @@ namespace ChartPlayer
         TextBox searchBox;
         string currentSearchText = "";
         string currentFilterMode = "All";
-        string currentTagMode = "TagCurrent";
+        string currentTagMode = "All";
         string currentTuning = null;
         Frame bottomInterface;
         bool filterByInstrument = true;
@@ -522,16 +522,8 @@ namespace ChartPlayer
             };
             bottomBar.Children.Add(tuningSelect);
 
-            // Tag select: Favorite & Tags, Favorites only, Tagged, Untagged
             tagSelect = new DropDown<string>();
-            List<(string, string)> tagItems = new List<(string, string)>
-            {
-                ("Favorite & Tags", "TagCurrent"),
-                ("Favorites only", "TagFav"),
-                ("Tagged", "TagTagged"),
-                ("Untagged", "TagUntagged")
-            };
-            tagSelect.SetItems(tagItems, 0);
+            RefreshTagDropdown();
             tagSelect.SelectAction = delegate
             {
                 currentTagMode = tagSelect.Value;
@@ -649,6 +641,7 @@ namespace ChartPlayer
 
             this.allSongs = songIndex.Songs;
 
+            RefreshTagDropdown();
 
             SetCurrentSongs();
 
@@ -725,14 +718,10 @@ namespace ChartPlayer
 
             switch (currentTagMode)
             {
-                case "TagFav":
-                    songs = songs.Where(s => s.HasTag("*", CurrentInstrument));
+                case "All":
                     break;
-                case "TagTagged":
-                    songs = songs.Where(s => HasAnyTag(s));
-                    break;
-                case "TagUntagged":
-                    songs = songs.Where(s => !HasAnyTag(s));
+                default:
+                    songs = songs.Where(s => s.HasTag(currentTagMode, CurrentInstrument));
                     break;
             }
 
@@ -1007,6 +996,24 @@ namespace ChartPlayer
             // Tag filtering is now handled by the tag select drop-down.
         }
 
+        void RefreshTagDropdown()
+        {
+            List<(string, string)> tagItems = new List<(string, string)> { ("All tags", "All") };
+            if (songIndex != null)
+            {
+                foreach (string tag in songIndex.AllTags)
+                {
+                    if (!string.IsNullOrWhiteSpace(tag) && tag != "*")
+                        tagItems.Add((tag, tag));
+                }
+            }
+
+            int selectedIndex = tagItems.FindIndex(item => item.Item2 == currentTagMode);
+            tagSelect.SetItems(tagItems, selectedIndex >= 0 ? selectedIndex : 0);
+            if (selectedIndex < 0)
+                currentTagMode = "All";
+        }
+
         SongStatsEntry GetStats(SongIndexEntry entry)
         {
             var stats = entry?.Stats;
@@ -1146,6 +1153,7 @@ namespace ChartPlayer
                             text = Regex.Replace(text, "[^A-Za-z0-9 -_]", "");
 
                             songIndex.AddTag(text);
+                            RefreshTagDropdown();
 
                             SongStatsEntry stats = songIndex.GetSongStats(selectedSong, CurrentInstrument);
 
