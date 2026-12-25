@@ -27,6 +27,9 @@ namespace ChartPlayer
         DropDown<string> tagSelect;
 
         SongIndexEntry selectedSong;
+        HorizontalStack songSelectionArea;
+        Frame songDetailsPanel;
+        VerticalStack songDetailsContent;
 
         SongIndex songIndex;
         List<SongIndexEntry> allSongs;
@@ -51,10 +54,11 @@ namespace ChartPlayer
         bool filterByInstrument = true;
         Dictionary<string, UIImage> albumImageCache = new Dictionary<string, UIImage>();
         TunerInterface songTuner;
+        AudioLevelDisplay songListInputLevelDisplay;
         Frame tunerCorner;
         DateTime lastTunerUpdate = DateTime.MinValue;
-        SongDetailsDialog activeDetailsDialog;
-        void ShowSongTuner(SongIndexEntry song, SongDetailsDialog dialog)
+        Frame activeDetailsContainer;
+        bool ShowSongTuner(SongIndexEntry song, Frame detailsContainer)
         {
             bool isBass = (CurrentInstrument == ESongInstrumentType.BassGuitar);
             bool isTunable = isBass ||
@@ -65,7 +69,7 @@ namespace ChartPlayer
             {
                 if (tunerCorner != null)
                     tunerCorner.Visible = false;
-                return;
+                return false;
             }
 
             SongData data = songIndex.GetSongData(song);
@@ -76,34 +80,47 @@ namespace ChartPlayer
             {
                 if (tunerCorner != null)
                     tunerCorner.Visible = false;
-                return;
+                return false;
             }
 
             if (songTuner == null)
             {
                 songTuner = new TunerInterface();
+                songListInputLevelDisplay = new AudioLevelDisplay
+                {
+                    DesiredWidth = 20,
+                    DesiredHeight = 218
+                };
+                HorizontalStack tunerLevelStack = new HorizontalStack
+                {
+                    ChildSpacing = 5,
+                    VerticalAlignment = EVerticalAlignment.Center
+                };
+                tunerLevelStack.Children.Add(songListInputLevelDisplay);
+                tunerLevelStack.Children.Add(songTuner);
                 tunerCorner = new Frame
                 {
-                    HorizontalAlignment = EHorizontalAlignment.Left,
+                    HorizontalAlignment = EHorizontalAlignment.Right,
                     VerticalAlignment = EVerticalAlignment.Bottom,
                     Padding = new LayoutPadding(16, 16),
-                    Content = songTuner
+                    DesiredWidth = 330,
+                    DesiredHeight = 250,
+                    Content = tunerLevelStack
                 };
             }
 
             // Detach from any previous dialog instance before attaching to the new one
-            if (activeDetailsDialog != null && activeDetailsDialog != dialog)
+            if (activeDetailsContainer != null && activeDetailsContainer != detailsContainer)
             {
-                activeDetailsDialog.Children.Remove(tunerCorner);
+                activeDetailsContainer.Children.Remove(tunerCorner);
             }
 
-            activeDetailsDialog = dialog;
+            activeDetailsContainer = detailsContainer;
             tunerCorner.Visible = true;
-            if (!dialog.Children.Contains(tunerCorner))
+            if (!detailsContainer.Children.Contains(tunerCorner))
             {
-                dialog.Children.Add(tunerCorner);
+                detailsContainer.Children.Add(tunerCorner);
             }
-            dialog.TunerCorner = tunerCorner;
 
             lastTunerUpdate = DateTime.MinValue;
             songTuner.SetSongTuning(
@@ -111,11 +128,7 @@ namespace ChartPlayer
                 (float)data.A440CentsOffset,
                 userSemitoneOffset: 0,
                 isBass: isBass);
-            songTuner.SetSongTuning(
-            part.Tuning.StringSemitoneOffsets,
-            (float)data.A440CentsOffset,
-            userSemitoneOffset: 0,
-            isBass: isBass);
+            return true;
         }
 
         void CloseSongTuner()
@@ -296,7 +309,34 @@ namespace ChartPlayer
 
             SongList = new MultiColumnItemDisplay<SongIndexEntry>(ChartPlayerGame.PanelBackgroundColorDark);
 
-            Children.Add(SongList);
+            songSelectionArea = new HorizontalStack
+            {
+                HorizontalAlignment = EHorizontalAlignment.Stretch,
+                VerticalAlignment = EVerticalAlignment.Stretch
+            };
+            Children.Add(songSelectionArea);
+
+            SongList.HorizontalAlignment = EHorizontalAlignment.Stretch;
+            SongList.VerticalAlignment = EVerticalAlignment.Stretch;
+            songSelectionArea.Children.Add(SongList);
+
+            songDetailsContent = new VerticalStack
+            {
+                HorizontalAlignment = EHorizontalAlignment.Stretch,
+                VerticalAlignment = EVerticalAlignment.Stretch,
+                Padding = new LayoutPadding(20),
+                ChildSpacing = 8
+            };
+            songDetailsPanel = new Frame
+            {
+                DesiredWidth = Layout.Current.Bounds.Width * 0.45f,
+                HorizontalAlignment = EHorizontalAlignment.Stretch,
+                VerticalAlignment = EVerticalAlignment.Stretch,
+                BackgroundColor = ChartPlayerGame.PanelBackgroundColorDark,
+                Visible = false,
+                Content = songDetailsContent
+            };
+            songSelectionArea.Children.Add(songDetailsPanel);
 
             SongList.ListDisplay.SelectAction = SongSelected;
 
@@ -886,41 +926,36 @@ namespace ChartPlayer
             {
                 selectedSong = currentSongs[index];
                 UpdateSelectedSongDisplay();
-                ShowSongDetails(selectedSong);
             }
         }
 
         void ShowSongDetails(SongIndexEntry song)
         {
+            songDetailsContent.Children.Clear();
+            songDetailsPanel.Visible = true;
             UITheme theme = Layout.Current.Theme;
-            VerticalStack contents = new VerticalStack
-            {
-                ChildSpacing = 5,
-                HorizontalAlignment = EHorizontalAlignment.Center
-            };
-
             BackgroundImage jacket = new BackgroundImage
             {
-                DesiredWidth = 240,
-                DesiredHeight = 240,
+                DesiredWidth = 220,
+                DesiredHeight = 220,
                 HorizontalAlignment = EHorizontalAlignment.Center
             };
             jacket.LoadImage(songIndex.GetAlbumPath(song));
-            contents.Children.Add(jacket);
+            songDetailsContent.Children.Add(jacket);
 
-            contents.Children.Add(new TextBlock(song.SongName ?? "Unknown song")
+            songDetailsContent.Children.Add(new TextBlock(song.SongName ?? "Unknown song")
             {
                 HorizontalAlignment = EHorizontalAlignment.Center,
                 TextColor = theme.Text,
                 TextFont = theme.Font
             });
-            contents.Children.Add(new TextBlock(song.AlbumName ?? "")
+            songDetailsContent.Children.Add(new TextBlock(song.AlbumName ?? "")
             {
                 HorizontalAlignment = EHorizontalAlignment.Center,
                 TextColor = theme.MutedText,
                 TextFont = theme.SmallFont
             });
-            contents.Children.Add(new TextBlock(song.ArtistName ?? "")
+            songDetailsContent.Children.Add(new TextBlock(song.ArtistName ?? "")
             {
                 HorizontalAlignment = EHorizontalAlignment.Center,
                 TextColor = theme.MutedText,
@@ -929,7 +964,7 @@ namespace ChartPlayer
 
             string duration = TimeSpan.FromSeconds(song.LengthSeconds).ToString("m\\:ss");
             int plays = song.Stats[(int)CurrentInstrument]?.NumPlays ?? 0;
-            contents.Children.Add(new TextBlock("Played: " + plays + "  ·  " + duration + "  ·  " + GetSongTuning(song))
+            songDetailsContent.Children.Add(new TextBlock("Played: " + plays + "  ·  " + duration + "  ·  " + GetSongTuning(song))
             {
                 HorizontalAlignment = EHorizontalAlignment.Center,
                 TextColor = theme.MutedText,
@@ -949,39 +984,67 @@ namespace ChartPlayer
                 else
                     stats.RemoveTag("*");
                 songIndex.SaveStats(CurrentInstrument);
-                songFavoriteButton.SetPressed(favorite.IsPressed);
+                UpdateSelectedSongDisplay();
             };
-            contents.Children.Add(favorite);
-
-            SongDetailsDialog dialog = new SongDetailsDialog(contents)
+            HorizontalStack detailTags = new HorizontalStack { ChildSpacing = 4 };
+            HorizontalStack tagAndFavoriteRow = new HorizontalStack
             {
-                HorizontalAlignment = EHorizontalAlignment.Stretch,
-                VerticalAlignment = EVerticalAlignment.Stretch,
-                DetailsCard = contents
+                ChildSpacing = 8,
+                HorizontalAlignment = EHorizontalAlignment.Center
             };
-            contents.HorizontalAlignment = EHorizontalAlignment.Center;
-            contents.VerticalAlignment = EVerticalAlignment.Center;
+            tagAndFavoriteRow.Children.Add(favorite);
+            tagAndFavoriteRow.Children.Add(detailTags);
+            songDetailsContent.Children.Add(tagAndFavoriteRow);
+            RefreshSongDetailTags(detailTags, song);
+
+            bool hasTuner = ShowSongTuner(song, songDetailsPanel);
+            if (hasTuner)
+            {
+                TextToggleButton tunerToggle = new TextToggleButton("Hide tuner", "Show tuner")
+                {
+                    HorizontalAlignment = EHorizontalAlignment.Center
+                };
+                tunerToggle.SetPressed(true);
+                tunerCorner.Visible = true;
+                tunerToggle.ClickAction = delegate
+                {
+                    tunerCorner.Visible = tunerToggle.IsPressed;
+                };
+                songDetailsContent.Children.Add(tunerToggle);
+            }
 
             SongData data = songIndex.GetSongData(song);
+            VerticalStack actionStack = new VerticalStack
+            {
+                HorizontalAlignment = EHorizontalAlignment.Stretch,
+                ChildSpacing = 5
+            };
             foreach (SongInstrumentPart part in data.InstrumentParts.Where(p => p.InstrumentType == CurrentInstrument))
             {
                 string partName = part.InstrumentName;
-                dialog.AddInput(new DialogInput
+                actionStack.Children.Add(new TextButton("Play" + (string.IsNullOrEmpty(partName) ? "" : " \"" + partName + "\""))
                 {
-                    Text = "Play" + (string.IsNullOrEmpty(partName) ? "" : " \"" + partName + "\""),
-                    IsPrimary = true,
-                    CloseOnInput = true,
-                    Action = delegate
+                    ClickAction = delegate
                     {
                         Close();
                         SongPlayerInterface.Instance.SetSong(song, CurrentInstrument, partName);
                     }
                 });
             }
-            dialog.AddInput(new DialogInput { Text = "Back", CloseOnInput = true, IsCancel = true });
-
-            ShowSongTuner(song, dialog);
-            Layout.Current.ShowPopup(dialog);
+            actionStack.Children.Add(new TextButton("Back")
+            {
+                ClickAction = delegate
+                {
+                    selectedSong = null;
+                    songDetailsPanel.Visible = false;
+                    if (tunerCorner != null)
+                        tunerCorner.Visible = false;
+                }
+            });
+            songDetailsContent.Children.Add(actionStack);
+            songDetailsContent.UpdateContentLayout();
+            songSelectionArea.UpdateContentLayout();
+            UpdateContentLayout();
         }
 
         string GetSongTuning(SongIndexEntry song)
@@ -1114,15 +1177,22 @@ namespace ChartPlayer
             }
 
             UpdateContentLayout();
+            ShowSongDetails(selectedSong);
         }
 
         void AddTag()
         {
+            AddTag(selectedSong, tagStack, UpdateSelectedSongDisplay);
+        }
+
+        void AddTag(SongIndexEntry song, HorizontalStack anchor, Action afterChanged)
+        {
             List<MenuItem> items = new List<MenuItem>();
+            SongStatsEntry currentStats = songIndex.GetSongStats(song, CurrentInstrument);
 
             foreach (string tag in songIndex.AllTags)
             {
-                if (tag == "*")
+                if (tag == "*" || (currentStats.Tags != null && currentStats.Tags.Contains(tag)))
                     continue;
 
                 items.Add(new ContextMenuItem()
@@ -1130,13 +1200,13 @@ namespace ChartPlayer
                     Text = tag,
                     AfterCloseAction = delegate
                     {
-                        SongStatsEntry stats = songIndex.GetSongStats(selectedSong, CurrentInstrument);
+                        SongStatsEntry stats = songIndex.GetSongStats(song, CurrentInstrument);
 
                         stats.AddTag(tag);
 
                         songIndex.SaveStats(CurrentInstrument);
 
-                        UpdateSelectedSongDisplay();
+                        afterChanged();
                     }
                 });
             }
@@ -1151,17 +1221,19 @@ namespace ChartPlayer
                         if (!string.IsNullOrEmpty(text))
                         {
                             text = Regex.Replace(text, "[^A-Za-z0-9 -_]", "");
+                            if (string.IsNullOrWhiteSpace(text))
+                                return;
 
                             songIndex.AddTag(text);
                             RefreshTagDropdown();
 
-                            SongStatsEntry stats = songIndex.GetSongStats(selectedSong, CurrentInstrument);
+                            SongStatsEntry stats = songIndex.GetSongStats(song, CurrentInstrument);
 
                             stats.AddTag(text);
 
                             songIndex.SaveStats(CurrentInstrument);
 
-                            UpdateSelectedSongDisplay();
+                            afterChanged();
                         }
                     });
                 }
@@ -1172,7 +1244,46 @@ namespace ChartPlayer
                 Text = "Cancel"
             });
 
-            Layout.Current.ShowPopup(new Menu(items), tagStack.ContentBounds.Center);
+            Layout.Current.ShowPopup(new Menu(items), anchor.ContentBounds.Center);
+        }
+
+        void RefreshSongDetailTags(HorizontalStack detailTags, SongIndexEntry song)
+        {
+            detailTags.Children.Clear();
+            SongStatsEntry stats = songIndex.GetSongStats(song, CurrentInstrument);
+            if (stats.Tags != null)
+            {
+                foreach (string tag in stats.Tags.Where(tag => tag != "*").ToList())
+                {
+                    detailTags.Children.Add(new TextButton(tag)
+                    {
+                        ClickAction = delegate
+                        {
+                            Layout.Current.ShowConfirmationPopup("Remove \"" + tag + "\" tag?", delegate
+                            {
+                                songIndex.GetSongStats(song, CurrentInstrument).RemoveTag(tag);
+                                songIndex.SaveStats(CurrentInstrument);
+                                RefreshSongDetailTags(detailTags, song);
+                                if (song == selectedSong)
+                                    UpdateSelectedSongDisplay();
+                            });
+                        }
+                    });
+                }
+            }
+
+            detailTags.Children.Add(new TextButton("+Tag")
+            {
+                ClickAction = delegate
+                {
+                    AddTag(song, detailTags, delegate
+                    {
+                        RefreshSongDetailTags(detailTags, song);
+                        if (song == selectedSong)
+                            UpdateSelectedSongDisplay();
+                    });
+                }
+            });
         }
 
 
@@ -1311,12 +1422,12 @@ namespace ChartPlayer
         {
             if (songTuner != null && tunerCorner != null && tunerCorner.Visible)
             {
-                songTuner.UpdateTuner(GetCurrentPitchHz(false));
                 DateTime now = DateTime.UtcNow;
                 if ((now - lastAutoUpdate).TotalMilliseconds >= 33.0)
                 {
                     lastAutoUpdate = now;
                     bool isBass = (CurrentInstrument == ESongInstrumentType.BassGuitar);
+                    songListInputLevelDisplay.SetValue(ChartPlayerGame.Instance.Plugin.CurrentInputLevel);
                     songTuner.UpdateTuner(GetCurrentPitchHz(isBass));
                 }
             }
@@ -1358,32 +1469,6 @@ namespace ChartPlayer
                     }
                 }
             }
-        }
-    }
-
-    class SongDetailsDialog : InputDialog
-    {
-        public SongDetailsDialog(UIElement contents)
-        {
-            SetContents(contents);
-        }
-        public UIElement DetailsCard { get; set; }
-        public UIElement TunerCorner { get; set; }
-
-        public override bool HandleTouch(in Touch touch)
-        {
-            if (base.HandleTouch(touch))
-                return true;
-
-            bool inCard = DetailsCard != null && DetailsCard.ContentBounds.Contains(touch.Position);
-            bool inTuner = TunerCorner != null && TunerCorner.Visible && TunerCorner.ContentBounds.Contains(touch.Position);
-
-            if ((touch.TouchState == ETouchState.Pressed) && !inCard && !inTuner)
-            {
-                CloseAction?.Invoke();
-            }
-
-            return true;
         }
     }
 
