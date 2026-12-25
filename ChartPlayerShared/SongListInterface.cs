@@ -20,6 +20,7 @@ namespace ChartPlayer
         public MultiColumnItemDisplay<SongIndexEntry> SongList { get; private set; }
         TextBlock songCountText;
         DropDown<string> sortDropdown;
+        DropDown<string> sortDirectionDropdown;
         DropDown<string> instrumentSelect;
         DropDown<string> filterSelect;
         DropDown<string> tuningSelect;
@@ -291,6 +292,7 @@ namespace ChartPlayer
             header.Children.Add(new UIElement { HorizontalAlignment = EHorizontalAlignment.Stretch });
 
             header.Children.Add(sortDropdown = CreateSortDropdown());
+            header.Children.Add(sortDirectionDropdown = CreateSortDirectionDropdown());
 
             SongList = new MultiColumnItemDisplay<SongIndexEntry>(ChartPlayerGame.PanelBackgroundColorDark);
 
@@ -1174,15 +1176,37 @@ namespace ChartPlayer
                 ("Recently played", "Last Play"),
                 ("Title", "SongName"),
                 ("Artist", "Artist"),
-                ("Length", "Length")
+                ("Length", "Length"),
+                ("Tuning", "LeadGuitarTuning")
             };
             dropdown.SetItems(items, 0);
             dropdown.SelectAction = delegate
             {
                 SongList.SetSortColumn(dropdown.Value);
+                SongList.CurrentSortReverse = sortDirectionDropdown.Value == "DESC";
                 SongList.Sort();
             };
             return dropdown;
+        }
+
+        DropDown<string> CreateSortDirectionDropdown()
+        {
+            DropDown<string> dirDropdown = new DropDown<string>();
+            dirDropdown.SetItems(new List<(string, string)> { ("ASC", "ASC"), ("DESC", "DESC") }, 0);
+            dirDropdown.SelectAction = delegate
+            {
+                SongList.CurrentSortReverse = dirDropdown.Value == "DESC";
+                SongList.Sort();
+            };
+            return dirDropdown;
+        }
+
+        public void SetSortDirection(bool reversed)
+        {
+            SongList.CurrentSortReverse = reversed;
+            sortDirectionDropdown.SetItems(
+                new List<(string, string)> { ("ASC", "ASC"), ("DESC", "DESC") },
+                reversed ? 1 : 0);
         }
 
         bool MatchesSearch(SongIndexEntry s, string query, string searchField)
