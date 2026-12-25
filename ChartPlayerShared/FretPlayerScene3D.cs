@@ -1,5 +1,6 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Drawing;
@@ -9,60 +10,6 @@ using SongFormat;
 
 namespace ChartPlayer
 {
-    public class FretCamera : Camera3D
-    {
-        public float CameraDistance { get; private set; } = 70;
-        public float FocusDist { get; set; } = 600;
-
-        float targetCameraDistance = 75;
-        float positionFret = 3;
-
-        public FretCamera()
-        {
-            Position = new Vector3(0, 0, 5);
-            Up = Vector3.UnitY;
-            Forward = new Vector3(0, 0, -1);
-
-            FieldOfView = (float)Math.PI / 4.0f;
-        }
-
-        public void Update(float minFret, float maxFret, float targetFocusFret, float focusY)
-        {
-            if (minFret <= maxFret)
-            {
-                float fretDist = maxFret - minFret;
-
-                fretDist -= 12;
-
-                if (fretDist < 0)
-                    fretDist = 0;
-
-                targetCameraDistance = 65 + (Math.Max(fretDist, 4) * 3);
-
-                float targetPositionFret = ((float)maxFret + (float)minFret) / 2;
-
-                if (targetPositionFret < (targetFocusFret - 3))
-                {
-                    targetPositionFret = targetFocusFret - 3;
-                }
-
-                if (targetPositionFret > (targetFocusFret + 5))
-                {
-                    targetPositionFret = targetFocusFret + 5;
-                }
-
-                positionFret = MathUtil.Lerp(positionFret, MathUtil.Clamp(targetPositionFret, 3.5f, 24) - 1, 0.02f);
-            }
-
-            CameraDistance = MathUtil.Lerp(CameraDistance, targetCameraDistance, 0.01f);
-
-            float fretOffset = (10 - positionFret) / 4.0f;
-
-            Position = new Vector3(FretPlayerScene3D.GetFretPosition(positionFret + fretOffset), 50, focusY + CameraDistance);
-            SetLookAt(new Vector3(FretPlayerScene3D.GetFretPosition(positionFret), 0, Position.Z - (FocusDist * .3f)));
-        }
-    }
-
     public class FretPlayerScene3D : ChartScene3D
     {
         static UIColor[] stringColors = new UIColor[] { new UIColor(.1f, .8f, 0), UIColor.Red, UIColor.Yellow, new UIColor(0, .6f, 1.0f, 1.0f), UIColor.Orange, new UIColor(.1f, .8f, 0), new UIColor(.8f, 0, .8f) };
@@ -73,6 +20,14 @@ namespace ChartPlayer
         public NoteDetector NoteDetector { get; private set; }
         public static NoteDetector ActiveNoteDetector { get; private set; }
         public int CapoFret { get; set; } = 0;
+        public VisualEffectStack EffectStack { get; } = new VisualEffectStack();
+        public FretCamera HighwayCamera => fretCamera;
+        public int NumStrings => numStrings;
+        public float StartTime => startTime;
+        public int CurrentStreak => currentStreak;
+
+        static readonly int[] FretInlayPositions = { 3, 5, 7, 9, 12, 15, 17, 19, 21, 24 };
+        const float CameraLookaheadSeconds = 2.5f;
 
         float targetFocusFret = 2;
         int numFrets = 24;
@@ -80,10 +35,16 @@ namespace ChartPlayer
         float maxFret = 4;
         int prevActiveHandFret = -1;
         float lastAnchorShiftTime = -10f;
+        float prevSongTime = float.NaN;
+        long lastFrameTimestamp = 0;
+        float frameDeltaSeconds = 0.016f;
+        int currentStreak = 0;
+        bool hasLoggedDrawError = false;
         SongNote? firstNote;
         int numStrings;
         bool isDetected = false;
         int stringColorOffset = 0;
+        int[] openStringMidi;
 
         FretCamera fretCamera;
 
@@ -100,25 +61,6 @@ namespace ChartPlayer
 
         sbyte[] notesDetected;
 
-        // Missed-note feedback: red X flashes
-        struct MissFlash { public float Fret; public int String; public float TimeOffset; public float MissTime; }
-        List<MissFlash> missFlashes = new List<MissFlash>();
-        struct HitFlash { public float Fret; public int String; public float HitTime; public float Duration; }
-        List<HitFlash> hitFlashes = new List<HitFlash>();
-
-        struct HitSpark
-        {
-            public float Fret;
-            public int String;
-            public float SpawnTime;
-            public float Duration;
-            public float DriftX;
-            public float DriftY;
-            public float Phase;
-        }
-
-        List<HitSpark> hitSparks = new List<HitSpark>();
-        Random sparkRng = new Random();
         Dictionary<float, float> noteHitTimingError = new Dictionary<float, float>();
 
         // Timing tolerance (seconds) for early/late classification
@@ -132,17 +74,17 @@ namespace ChartPlayer
         int[] currentStringFingers;
         int startNotePosition = 0;
 
-        void SpawnHitSparks(SongNote note)
+        void NotifyNoteHitEffects(SongNote note, float accuracy01)
         {
-            if (note.Techniques.HasFlag(ESongNoteTechnique.Chord) && note.ChordID >= 0)
+            bool isAccent = note.Techniques.HasFlag(ESongNoteTechnique.Accent);
+            if (note.Techniques.HasFlag(ESongNoteTechnique.Chord) && note.ChordID >= 0 && note.ChordID < player.SongInstrumentNotes.Chords.Count)
             {
                 SongChord chord = player.SongInstrumentNotes.Chords[note.ChordID];
                 for (int str = 0; str < chord.Frets.Count && str < numStrings; str++)
                 {
                     if (chord.Frets[str] != -1)
                     {
-                        float fret = chord.Frets[str] == 0 ? (note.HandFret + 1.5f) : chord.Frets[str];
-                        SpawnStringSparks(fret, str, 6);
+                        EffectStack.NotifyNoteHit(new NoteHitEvent(str, chord.Frets[str], note.HandFret, isChord: true, isAccent, accuracy01));
                     }
                 }
                 return;
@@ -150,28 +92,7 @@ namespace ChartPlayer
 
             if (note.String >= 0 && note.String < numStrings)
             {
-                float fret = note.Fret == 0 ? (note.HandFret + 1.5f) : note.Fret;
-                SpawnStringSparks(fret, note.String, 10);
-            }
-        }
-
-        void SpawnStringSparks(float fret, int str, int count)
-        {
-            for (int s = 0; s < count; s++)
-            {
-                double angle = (Math.PI * 2.0 * s / count) + ((sparkRng.NextDouble() - 0.5) * 0.35);
-                float speed = 0.9f + ((float)sparkRng.NextDouble() * 1.1f);
-
-                hitSparks.Add(new HitSpark()
-                {
-                    Fret = fret,
-                    String = str,
-                    SpawnTime = currentTime,
-                    Duration = 0.45f + ((float)sparkRng.NextDouble() * 0.25f),
-                    DriftX = (float)Math.Cos(angle) * speed,
-                    DriftY = ((float)Math.Sin(angle) * speed * 1.4f) + 0.8f,
-                    Phase = (float)(sparkRng.NextDouble() * Math.PI * 2.0)
-                });
+                EffectStack.NotifyNoteHit(new NoteHitEvent(note.String, note.Fret, note.HandFret, isChord: false, isAccent, accuracy01));
             }
         }
 
@@ -189,15 +110,25 @@ namespace ChartPlayer
             highwayStartX = GetFretPosition(0);
             highwayEndX = GetFretPosition(numFrets);
 
-            numStrings = (player.SongInstrumentPart.InstrumentType == ESongInstrumentType.BassGuitar) ? 4 : 6;
+            bool isBass = player?.SongInstrumentPart?.InstrumentType == ESongInstrumentType.BassGuitar;
+            var tuningOffsets = player?.SongInstrumentPart?.Tuning?.StringSemitoneOffsets;
+            int defaultStrings = isBass ? 4 : 6;
+            numStrings = (tuningOffsets != null && tuningOffsets.Count > 0)
+                ? Math.Clamp(tuningOffsets.Count, 1, 6)
+                : defaultStrings;
+
+            openStringMidi = isBass
+                ? (numStrings >= 6 ? Bass6StringNotes : (numStrings == 5 ? Bass5StringNotes : Bass4StringNotes))
+                : GuitarStringNotes;
 
             currentStringNotes = new SongNote?[numStrings];
             currentStringFingers = new int[numStrings];
             currentStringDetected = new bool[numStrings];
+            freqs = new double[Math.Max(numStrings, 6)];
 
             stringOffsetSemitones = new double[numStrings];
 
-            double baseOffset = player.Song.A440CentsOffset / 100.0;
+            double baseOffset = (player?.Song?.A440CentsOffset ?? 0) / 100.0;
 
             if (player.SongTuningMode != ESongTuningMode.None)
             {
@@ -206,28 +137,42 @@ namespace ChartPlayer
 
             for (int str = 0; str < numStrings; str++)
             {
-                stringOffsetSemitones[str] = baseOffset + player.SongInstrumentPart.Tuning.StringSemitoneOffsets[str];
+                int strOffset = (tuningOffsets != null && str < tuningOffsets.Count) ? tuningOffsets[str] : 0;
+                stringOffsetSemitones[str] = baseOffset + strOffset;
             }
 
             stringColorOffset = 1;
 
-            if ((numStrings == 4) && ((player.SongTuningMode <= ESongTuningMode.A440) || (player.SongTuningMode == ESongTuningMode.BStandard)) && (player.SongInstrumentPart.Tuning.StringSemitoneOffsets[1] < -4))
+            if (isBass && (numStrings == 4) &&
+                ((player.SongTuningMode <= ESongTuningMode.A440) || (player.SongTuningMode == ESongTuningMode.BStandard)) &&
+                (tuningOffsets != null && tuningOffsets.Count > 1 && tuningOffsets[1] < -4))
             {
                 stringColorOffset = 0;  // Offset to use Green as low string for tunings B and below
             }
 
-            stringNoteImages = new UIImage[6];
-            stringNoteTrailImages = new UIImage[6];
+            stringNoteImages = new UIImage[numStrings];
+            stringNoteTrailImages = new UIImage[numStrings];
 
-            for (int strng = 0; strng < 6; strng++)
+            for (int strng = 0; strng < numStrings; strng++)
             {
                 stringNoteImages[strng] = Layout.Current.GetImage("Guitar" + GetStringColorName(strng));
                 stringNoteTrailImages[strng] = Layout.Current.GetImage("NoteTrail" + GetStringColorName(strng));
             }
 
+            SongPlayerSettings settings = ChartPlayerGame.Instance?.Plugin?.ChartPlayerSaveState?.SongPlayerSettings;
+            if (settings != null)
+            {
+                fretCamera.Mode = settings.HighwayCameraMode;
+                EffectStack.ApplyConfigs(settings.VisualEffects ?? VisualEffectStack.CreateDefaultConfigs());
+            }
+            else
+            {
+                EffectStack.ApplyConfigs(VisualEffectStack.CreateDefaultConfigs());
+            }
+
             NoteDetector = new NoteDetector((int)ChartPlayerGame.Instance.Plugin.Host.SampleRate);
             ActiveNoteDetector = NoteDetector;
-            NoteDetector.MaxFrequency = (numStrings == 6) ? 2637 : 330;
+            NoteDetector.MaxFrequency = isBass ? 392 : 2637;
 
             noteDetectThread = new Thread(new ThreadStart(NoteDetector.Run));
             noteDetectThread.Name = "NoteDetect";
@@ -303,12 +248,12 @@ namespace ChartPlayer
 
                 if (note.ChordID != -1)
                 {
-                    for (int str = 0; str < 6; str++)
+                    for (int str = 0; str < numStrings; str++)
                     {
                         lastStringNote[str] = note;
                     }
                 }
-                else
+                else if (note.String >= 0 && note.String < lastStringNote.Length)
                 {
                     lastStringNote[note.String] = note;
                 }
@@ -328,30 +273,159 @@ namespace ChartPlayer
         public override void ResetScore(float scoreStartSecs)
         {
             Array.Clear(notesDetected);
+            currentStreak = 0;
+            noteHitTimingError.Clear();
+            EffectStack.Reset();
 
             base.ResetScore(scoreStartSecs);
         }
 
         public override void Draw()
         {
+            long nowTimestamp = Stopwatch.GetTimestamp();
+            if (lastFrameTimestamp == 0)
+            {
+                frameDeltaSeconds = 0.016f;
+            }
+            else
+            {
+                double elapsed = (double)(nowTimestamp - lastFrameTimestamp) / Stopwatch.Frequency;
+                frameDeltaSeconds = Math.Clamp((float)elapsed, 0.0f, 0.1f);
+            }
+            lastFrameTimestamp = nowTimestamp;
+
             base.Draw();
         }
 
         public override void UpdateCamera()
         {
-            if (ChartPlayerGame.Instance.Plugin.SongPlayer != null)
+            if (ChartPlayerGame.Instance.Plugin.SongPlayer == null || player == null)
+                return;
+
+            bool snapImmediately = float.IsNaN(prevSongTime) || (Math.Abs(currentTime - prevSongTime) > 0.5f);
+            if (snapImmediately)
             {
-                fretCamera.Update(minFret, maxFret, targetFocusFret, -(float)(currentTime * timeScale));
+                EffectStack.Reset();
             }
+
+            float camMinFret = minFret;
+            float camMaxFret = maxFret;
+            List<SongNote> allNotes = player.SongInstrumentNotes?.Notes;
+            if (allNotes != null && allNotes.Count > 0)
+            {
+                float lookMin = float.MaxValue;
+                float lookMax = float.MinValue;
+                float allMin = float.MaxValue;
+                float allMax = float.MinValue;
+                int scanStart = GetStartNote<SongNote>(currentTime, 0.25f, startNotePosition, allNotes);
+                float windowEnd = currentTime + CameraLookaheadSeconds;
+
+                for (int i = scanStart; i < allNotes.Count; i++)
+                {
+                    SongNote note = allNotes[i];
+                    if (note.TimeOffset > windowEnd)
+                        break;
+
+                    if (note.EndTime < currentTime - 0.25f)
+                        continue;
+
+                    if (note.Fret > 0)
+                    {
+                        lookMin = Math.Min(lookMin, note.Fret);
+                        lookMax = Math.Max(lookMax, note.Fret);
+                    }
+                    else
+                    {
+                        allMin = Math.Min(allMin, note.HandFret);
+                        allMax = Math.Max(allMax, note.HandFret + 3);
+                    }
+                }
+
+                if (lookMin <= lookMax)
+                {
+                    camMinFret = lookMin;
+                    camMaxFret = lookMax;
+                }
+                else if (allMin <= allMax)
+                {
+                    camMinFret = allMin;
+                    camMaxFret = allMax;
+                }
+            }
+
+            fretCamera.Update(camMinFret, camMaxFret, targetFocusFret, -(float)(currentTime * timeScale), frameDeltaSeconds, snapImmediately);
+            prevSongTime = currentTime;
+        }
+
+        public override void DrawBeat(float timeOffset, bool isMeasure)
+        {
+            float pulse = EffectStack.GetBeatPulseMultiplier();
+            UIColor lineColor = UIColor.White;
+            byte baseAlpha = ShowGrid ? (isMeasure ? (byte)128 : (byte)64) : (isMeasure ? (byte)16 : (byte)8);
+            lineColor.A = (byte)Math.Clamp(baseAlpha * pulse, 0.0f, 255.0f);
+
+            DrawFretHorizontalLine(0, numFrets, timeOffset, 0, lineColor, isMeasure ? .12f : .08f);
+        }
+
+        void DrawFretInlays()
+        {
+            UIImage px = Layout.Current.GetImage("GuitarDetected");
+            if (px == null)
+                return;
+
+            UIColor inlayColor = new UIColor(0.85f, 0.9f, 1.0f, 1.0f);
+            inlayColor.A = ShowGrid ? (byte)36 : (byte)18;
+
+            for (int i = 0; i < FretInlayPositions.Length; i++)
+            {
+                int fret = FretInlayPositions[i];
+                if (fret > numFrets)
+                    break;
+
+                float centerFret = fret - 0.5f;
+                if (fret == 12 || fret == 24)
+                {
+                    float offsetZ = 0.09f * (NoteDisplaySeconds / 3.0f);
+                    DrawFlatImage(px, centerFret, startTime + (offsetZ * 0.6f), startTime + (offsetZ * 2.2f), 0.01f, inlayColor, 0.018f);
+                    DrawFlatImage(px, centerFret, endTime - (offsetZ * 2.2f), endTime - (offsetZ * 0.6f), 0.01f, inlayColor, 0.018f);
+                    DrawFlatImage(px, centerFret - 0.14f, startTime, endTime, 0.005f, inlayColor, 0.009f);
+                    DrawFlatImage(px, centerFret + 0.14f, startTime, endTime, 0.005f, inlayColor, 0.009f);
+                }
+                else
+                {
+                    DrawFlatImage(px, centerFret, startTime, endTime, 0.005f, inlayColor, 0.011f);
+                }
+            }
+        }
+
+        float ComputeBeatPhase()
+        {
+            var beats = player?.SongStructure?.Beats;
+            if (beats == null || beats.Count < 2)
+                return 1.0f;
+
+            int idx = GetStartNote<SongBeat>(currentTime, 0.0f, 0, beats);
+            if (idx > 0 && beats[idx].TimeOffset > currentTime)
+                idx--;
+
+            if (idx >= 0 && idx + 1 < beats.Count)
+            {
+                float start = beats[idx].TimeOffset;
+                float duration = Math.Max(beats[idx + 1].TimeOffset - start, 0.05f);
+                return Math.Clamp((currentTime - start) / duration, 0.0f, 1.0f);
+            }
+
+            return 1.0f;
         }
 
         public override void DrawQuads()
         {
             base.DrawQuads();
 
+            float fogDistance = fretCamera.CameraDistance + NoteDisplayDistance;
             FogEnabled = true;
-            FogStart = 400;
-            FogEnd = fretCamera.CameraDistance + fretCamera.FocusDist;
+            FogStart = fogDistance * 0.72f;
+            FogEnd = fogDistance;
 
             try
             {
@@ -366,8 +440,20 @@ namespace ChartPlayer
                         DrawFretTimeLine(fret, 0, startTime, endTime, whiteHalfAlpha);
                     }
 
+                    DrawFretInlays();
+
                     minFret = numFrets;
                     maxFret = 0;
+
+                    float beatPhase = ComputeBeatPhase();
+                    bool isPaused = player.Paused;
+                    EffectStack.Update(new VisualEffectFrameContext(
+                        currentTime,
+                        isPaused ? 0.0f : frameDeltaSeconds,
+                        beatPhase,
+                        currentStreak,
+                        0.0f,
+                        isPaused));
 
                     DrawBeats();
 
@@ -550,25 +636,18 @@ namespace ChartPlayer
                             // Check to see if we should mark as detected
                             if (isDetected && (notesDetected[pos] != 1))
                             {
-                                noteHitTimingError[note.TimeOffset] = currentTime - note.TimeOffset;
+                                float timingError = currentTime - note.TimeOffset;
+                                noteHitTimingError[note.TimeOffset] = timingError;
                                 if (notesDetected[pos] == 0)
                                     NumNotesTotal++;
 
                                 NumNotesDetected++;
+                                currentStreak++;
 
                                 notesDetected[pos] = 1;
 
-                                hitFlashes.Add(new HitFlash()
-                                {
-                                    Fret = note.Fret == 0 ? (note.HandFret + 1.5f) : note.Fret,
-                                    String = note.String,
-                                    HitTime = currentTime
-                                });
-
-                                // Spawn inside if (isDetected && (notesDetected[pos] != 1))
-                                float baseFret = note.Fret == 0 ? (note.HandFret + 1.5f) : note.Fret;
-
-                                SpawnHitSparks(note);
+                                float accuracy01 = Math.Clamp(1.0f - (Math.Abs(timingError) / 0.15f), 0.2f, 1.0f);
+                                NotifyNoteHitEffects(note, accuracy01);
                             }
                         }
 
@@ -586,15 +665,9 @@ namespace ChartPlayer
                             notesDetected[pos] = -1;
 
                             NumNotesTotal++;
+                            currentStreak = 0;
 
-                            // Record a red X flash at the missed note's position
-                            missFlashes.Add(new MissFlash()
-                            {
-                                Fret = missedNote.Fret == 0 ? (missedNote.HandFret + 1.5f) : missedNote.Fret,
-                                String = missedNote.String,
-                                TimeOffset = missedNote.TimeOffset,
-                                MissTime = currentTime
-                            });
+                            EffectStack.NotifyNoteMiss(new NoteMissEvent(missedNote.String, missedNote.Fret, missedNote.HandFret));
                         }
                     }
 
@@ -607,17 +680,18 @@ namespace ChartPlayer
                         DrawFretHorizontalLine(0, numFrets, startTime, GetStringHeight(GetStringOffset(str)), color, .04f);
                     }
 
+                    if (DisplayNotes && firstNote.HasValue)
+                    {
+                        int activeHandFret = firstNote.Value.HandFret;
+                        float bottomY = GetStringHeight(0);
+                        float topY = GetStringHeight(numStrings - 1);
+
+                        DrawFretVerticalLine(activeHandFret - 1, startTime, bottomY, topY, handPositionBorderColor, 0.06f);
+                        DrawFretVerticalLine(activeHandFret + 3, startTime, bottomY, topY, handPositionBorderColor, 0.06f);
+                    }
+
                     for (int fret = 1; fret < numFrets; fret++)
                     {
-                        if (DisplayNotes && firstNote.HasValue)
-                        {
-                            int activeHandFret = firstNote.Value.HandFret;
-                            float bottomY = GetStringHeight(0);
-                            float topY = GetStringHeight(numStrings - 1);
-
-                            DrawFretVerticalLine(activeHandFret - 1, startTime, bottomY, topY, handPositionBorderColor, 0.06f);
-                            DrawFretVerticalLine(activeHandFret + 3, startTime, bottomY, topY, handPositionBorderColor, 0.06f);
-                        }
                         DrawFretVerticalLine(fret - 1, startTime, GetStringHeight(0), GetStringHeight(numStrings - 1), whiteHalfAlpha, 0.03f);
 
                         UIColor color = UIColor.White;
@@ -720,112 +794,86 @@ namespace ChartPlayer
                             targetFocusFret = (float)firstNote.Value.HandFret + 1;
                         }
 
-                        // Draw missed-note feedback: red X flashes fading over ~0.6s
-                        UIImage px = Layout.Current.GetImage("NoteMute");
-                        const float missDuration = 1.1f;
-
-                        for (int i = missFlashes.Count - 1; i >= 0; i--)
-                        {
-                            MissFlash mf = missFlashes[i];
-
-                            float age = currentTime - mf.MissTime;
-
-                            if (age < 0 || age > missDuration)
-                            {
-                                missFlashes.RemoveAt(i);
-                                continue;
-                            }
-
-                            float progress = age / missDuration;
-                            float alpha = (float)Math.Pow(1.0f - progress, 1.35f);
-
-                            UIColor redFlash = UIColor.Red;
-                            redFlash.A = (byte)(alpha * 255 * effectOpacity);
-
-                            float fretX = mf.Fret - 0.5f;
-                            float height = GetStringHeight(GetStringOffset(mf.String));
-
-                            DrawVerticalImage(px, fretX, currentTime, height, redFlash, 0.14f);
-                        }
-
-
-                        // Draw hit flashes
-                        UIImage glowPx = Layout.Current.GetImage("GuitarDetected");
-                        const float fadeTail = 0.85f;
-
-                        for (int i = hitFlashes.Count - 1; i >= 0; i--)
-                        {
-                            HitFlash hf = hitFlashes[i];
-                            float age = currentTime - hf.HitTime;
-
-                            if (age < 0 || age > hf.Duration)
-                            {
-                                hitFlashes.RemoveAt(i);
-                                continue;
-                            }
-
-                            float holdTime = Math.Max(0f, hf.Duration - fadeTail);
-                            float fadeWindow = hf.Duration - holdTime;
-                            float fadeProgress = (age <= holdTime) ? 0f : (age - holdTime) / fadeWindow;
-                            float alpha = (float)Math.Pow(1.0f - fadeProgress, 1.35f);
-
-                            float growProgress = age / hf.Duration;
-                            float easedGrow = 1.0f - ((1.0f - growProgress) * (1.0f - growProgress));
-
-                            UIColor burstColor = (hf.String >= 0 && hf.String < numStrings)
-                                ? GetStringColor(hf.String)
-                                : UIColor.White;
-                            burstColor.A = (byte)(alpha * 60 * effectOpacity);
-
-                            float fretX = hf.Fret - 0.5f;
-                            float baseY = GetStringHeight(GetStringOffset(hf.String));
-
-                            DrawVerticalImage(glowPx, fretX, currentTime, baseY, burstColor, 0.08f + (easedGrow * 0.10f));
-                        }
-                        
-                        // Draw right after the hitFlashes loop inside if (DisplayNotes)
-                        UIImage sparkPixel = Layout.Current.GetImage("GuitarDetected");
-                        const float sparkGravity = 3.2f;
-
-                        for (int i = hitSparks.Count - 1; i >= 0; i--)
-                        {
-                            HitSpark sp = hitSparks[i];
-                            float age = currentTime - sp.SpawnTime;
-
-                            if (age < 0 || age > sp.Duration)
-                            {
-                                hitSparks.RemoveAt(i);
-                                continue;
-                            }
-
-                            float progress = age / sp.Duration;
-                            float fade = (float)Math.Pow(1.0f - progress, 1.5f);
-                            float twinkle = 0.75f + (0.25f * (float)Math.Sin((age * 38.0f) + sp.Phase));
-
-                            // Match fret slot centering (sp.Fret - 0.5f) and string vertical height
-                            float fretX = (sp.Fret - 0.5f) + (sp.DriftX * age);
-                            float heightY = GetStringHeight(GetStringOffset(sp.String))
-                                + (sp.DriftY * age)
-                                - (0.5f * sparkGravity * age * age);
-
-                            float scale = (0.022f * (1.0f - (progress * 0.65f))) * twinkle;
-
-                            UIColor outerColor = GetStringColor(sp.String);
-                            outerColor.A = (byte)(fade * 255);
-                            DrawVerticalImage(sparkPixel, fretX, startTime, heightY, outerColor, scale);
-
-                            UIColor coreColor = UIColor.White;
-                            coreColor.A = (byte)(fade * fade * 255);
-                            DrawVerticalImage(sparkPixel, fretX, startTime, heightY, coreColor, scale * 0.55f);
-                        }
-
+                        // Render modular optional visual effects
+                        EffectStack.Render(this);
                     }
                 }
             }
             catch (Exception ex)
             {
-                Layout.Current.ShowContinuePopup("Draw error: \n\n" + ex.ToString());
+                if (!hasLoggedDrawError)
+                {
+                    hasLoggedDrawError = true;
+                    AudioPlugSharp.Logger.Log("FretPlayerScene3D draw error: " + ex);
+                }
             }
+        }
+
+        internal UIColor GetEffectStringColor(int str)
+        {
+            return GetStringColor(Math.Clamp(str, 0, Math.Max(0, numStrings - 1)));
+        }
+
+        internal int GetEffectStringOffset(int str)
+        {
+            return GetStringOffset(Math.Clamp(str, 0, Math.Max(0, numStrings - 1)));
+        }
+
+        internal float GetEffectStringHeight(float str)
+        {
+            return GetStringHeight(str);
+        }
+
+        internal void DrawEffectVerticalImage(UIImage image, float fretCenter, float timeCenter, float heightOffset, in UIColor color, float imageScale)
+        {
+            DrawVerticalImage(image, fretCenter, timeCenter, heightOffset, color, imageScale);
+        }
+
+        internal void RenderActiveSustainHalos(float intensity)
+        {
+            if (currentStringNotes == null || intensity <= 0.001f)
+                return;
+
+            UIImage px = Layout.Current.GetImage("GuitarDetected");
+            if (px == null)
+                return;
+
+            for (int str = 0; str < numStrings; str++)
+            {
+                if (!currentStringNotes[str].HasValue || !currentStringDetected[str])
+                    continue;
+
+                SongNote note = currentStringNotes[str].Value;
+                if (note.TimeLength <= 0.05f || note.EndTime <= currentTime)
+                    continue;
+
+                float drawFret = (note.Fret == 0) ? (note.HandFret + 1.5f) : (note.Fret - 0.5f);
+                if (note.SlideFret != -1 && note.TimeOffset < currentTime)
+                {
+                    drawFret = GetSlideFret(note, currentTime) - 0.5f;
+                }
+
+                UIColor haloColor = GetStringColor(str);
+                haloColor.A = (byte)Math.Clamp(intensity * 95.0f, 0.0f, 255.0f);
+                DrawFlatImage(px, drawFret, currentTime, note.EndTime, GetStringHeight(GetStringOffset(str)), haloColor, 0.055f);
+            }
+        }
+
+        internal void RenderStreakAuraRails(float warmth, float intensity)
+        {
+            if (!firstNote.HasValue)
+                return;
+
+            int handFret = firstNote.Value.HandFret;
+            UIColor baseTint = new UIColor(0.35f, 0.8f, 1.0f, 1.0f);
+            UIColor hotTint = new UIColor(1.0f, 0.72f, 0.2f, 1.0f);
+            UIColor railTint = UIColor.Lerp(baseTint, hotTint, warmth);
+            railTint.A = (byte)Math.Clamp(warmth * intensity * 120.0f, 0.0f, 255.0f);
+
+            float bottomY = GetStringHeight(0);
+            float topY = GetStringHeight(numStrings - 1);
+            DrawFretVerticalLine(handFret - 1, startTime, bottomY, topY, railTint, 0.09f);
+            DrawFretVerticalLine(handFret + 3, startTime, bottomY, topY, railTint, 0.09f);
         }
 
         void DrawStylishFretNumber(int fret, int stringIndex, float timeOffset, float scale = 0.095f, byte alpha = 235)
@@ -918,11 +966,14 @@ namespace ChartPlayer
             }
             else
             {
-                if ((note.TimeOffset > currentTime) && (note.Fret > 0) && nonRepeatNotes.ContainsKey(note.TimeOffset)){
+                if ((note.TimeOffset > currentTime) && (note.Fret > 0) && nonRepeatNotes.ContainsKey(note.TimeOffset))
+                {
                     if (ShowNotes)
+                    {
                         DrawStylishFretNumber(note.Fret, note.String, note.TimeOffset, 0.095f, 235);
-                    if (ShowGrid)
-                        DrawVerticalText(numberStrings[note.Fret], note.Fret - 0.5f, 0, note.TimeOffset, UIColor.White, 0.12f);
+                        if (ShowGrid)
+                            DrawVerticalText(numberStrings[note.Fret], note.Fret - 0.5f, 0, note.TimeOffset, UIColor.White, 0.12f);
+                    }
                 }
                 DrawSingleNote(note);
             }
@@ -973,11 +1024,13 @@ namespace ChartPlayer
                     if (nonRepeatChords.ContainsKey(note.TimeOffset) || (note.TimeOffset <= currentTime))
                     {
                         if ((note.TimeOffset > currentTime) && (chord.Frets[str] > 0))
-                        {                 
+                        {
                             if (ShowNotes)
+                            {
                                 DrawStylishFretNumber(chord.Frets[str], str, note.TimeOffset, 0.085f, 210);
-                            if (ShowGrid)
-                                DrawVerticalText(numberStrings[chord.Frets[str]], chord.Frets[str] - 0.5f, 0, note.TimeOffset, UIColor.White, 0.12f);
+                                if (ShowGrid)
+                                    DrawVerticalText(numberStrings[chord.Frets[str]], chord.Frets[str] - 0.5f, 0, note.TimeOffset, UIColor.White, 0.12f);
+                            }
                         }
 
                         DrawSingleNote(chordNote, drawCurrent, isGhost);
@@ -1007,6 +1060,30 @@ namespace ChartPlayer
 
             if (nonRepeatChords.ContainsKey(note.TimeOffset) || (timeOffset == currentTime))
             {
+                int minStrOffset = numStrings;
+                int maxStrOffset = -1;
+                for (int str = 0; str < chord.Frets.Count && str < numStrings; str++)
+                {
+                    if (chord.Frets[str] >= 0)
+                    {
+                        int offset = GetStringOffset(str);
+                        minStrOffset = Math.Min(minStrOffset, offset);
+                        maxStrOffset = Math.Max(maxStrOffset, offset);
+                    }
+                }
+
+                if (minStrOffset <= maxStrOffset)
+                {
+                    UIImage panePx = Layout.Current.GetImage("SingleWhitePixel");
+                    if (panePx != null)
+                    {
+                        UIColor paneColor = new UIColor(0.25f, 0.55f, 0.95f, 1.0f);
+                        paneColor.A = isDetected ? (byte)42 : (byte)22;
+                        DrawVerticalImage(panePx, note.HandFret - 1, note.HandFret + 3, timeOffset,
+                            GetStringHeight(minStrOffset) - 1.5f, GetStringHeight(maxStrOffset) + 1.5f, paneColor);
+                    }
+                }
+
                 DrawVerticalNinePatch(Layout.Current.GetImage("ChordOutline"), note.HandFret - 1, note.HandFret + 3, timeOffset, 0, GetStringHeight(numStrings), isDetected ? UIColor.White : color);
 
                 if (!String.IsNullOrEmpty(chord.Name))
@@ -1710,24 +1787,21 @@ namespace ChartPlayer
 
         double GetStringNote(int strng, double fret)
         {
-            if (numStrings == 6)
-            {
-                return GuitarStringNotes[strng] + Math.Max(fret, CapoFret);
-            }
-            else
-            {
-                return (BassStringNotes[strng] + Math.Max(fret, CapoFret));
-            }
+            int safeIndex = Math.Clamp(strng, 0, openStringMidi.Length - 1);
+            return openStringMidi[safeIndex] + Math.Max(fret, CapoFret);
         }
 
-        static int[] GuitarStringNotes = { 40, 45, 50, 55, 59, 64 };
-        static int[] BassStringNotes = { 28, 33, 38, 43 };
+        static readonly int[] GuitarStringNotes = { 40, 45, 50, 55, 59, 64 };
+        static readonly int[] Bass4StringNotes = { 28, 33, 38, 43 };
+        static readonly int[] Bass5StringNotes = { 23, 28, 33, 38, 43 };
+        static readonly int[] Bass6StringNotes = { 23, 28, 33, 38, 43, 48 };
 
         double GetNoteFrequency(int strng, double fret, double semitoneOffset)
         {
-            semitoneOffset += stringOffsetSemitones[strng] + player.PitchShiftSemitones;
+            int safeStr = Math.Clamp(strng, 0, stringOffsetSemitones.Length - 1);
+            semitoneOffset += stringOffsetSemitones[safeStr] + player.PitchShiftSemitones;
 
-            return NoteUtil.GetMidiNoteFrequency(GetStringNote(strng, fret) + semitoneOffset);
+            return NoteUtil.GetMidiNoteFrequency(GetStringNote(safeStr, fret) + semitoneOffset);
         }
 
         double[] freqs = new double[6];

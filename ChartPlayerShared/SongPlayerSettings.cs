@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Data;
@@ -33,6 +33,8 @@ namespace ChartPlayer
         public bool BassUsingGuitar { get; set; } = false;
         public bool ShowGrid { get; set; } = true;
         public bool ShowNotes { get; set; } = true;
+        public EHighwayCameraMode HighwayCameraMode { get; set; } = EHighwayCameraMode.Dynamic;
+        public List<VisualEffectConfig> VisualEffects { get; set; } = VisualEffectStack.CreateDefaultConfigs();
         public float NoteDisplaySeconds { get; set; } = 3;
         public float DrumsNoteDisplaySeconds { get; set; } = 3;
         public float KeysNoteDisplaySeconds { get; set; } = 3;
@@ -53,6 +55,31 @@ namespace ChartPlayer
         // continuous parameter lands up to half a CC step off: about 9 cents for -12 to 12).
         public int TuningMidiMinSemitones { get; set; } = -12;
         public int TuningMidiMaxSemitones { get; set; } = 12;
+
+        public void ApplyToScene(ChartScene3D scene)
+        {
+            if (scene == null)
+                return;
+
+            scene.LeftyMode = LeftyMode;
+            scene.ShowGrid = ShowGrid;
+            scene.ShowNotes = ShowNotes;
+
+            if (scene is FretPlayerScene3D fretScene)
+            {
+                scene.NoteDisplaySeconds = NoteDisplaySeconds;
+                fretScene.HighwayCamera.Mode = HighwayCameraMode;
+                fretScene.EffectStack.ApplyConfigs(VisualEffects ?? VisualEffectStack.CreateDefaultConfigs());
+            }
+            else if (scene is KeysPlayerScene3D)
+            {
+                scene.NoteDisplaySeconds = KeysNoteDisplaySeconds;
+            }
+            else
+            {
+                scene.NoteDisplaySeconds = DrumsNoteDisplaySeconds;
+            }
+        }
 
         /// <summary>The CC value for a shift in semitones, over the receiving parameter's range.</summary>
         public int GetTuningMidiValue(int semitones)
@@ -97,10 +124,16 @@ namespace ChartPlayer
             TabPanel tabPanel = new TabPanel();
             SetContents(tabPanel);
 
-            tabPanel.AddTab("General", GeneralTab());
-            tabPanel.AddTab("Guitar", GuitarTab());
-            tabPanel.AddTab("Drums", DrumsTab());
-            tabPanel.AddTab("Visual", VisualTab());
+            tabPanel.AddTab("General", WrapScrollable(GeneralTab()));
+            tabPanel.AddTab("Guitar", WrapScrollable(GuitarTab()));
+            tabPanel.AddTab("Drums", WrapScrollable(DrumsTab()));
+            tabPanel.AddTab("Visual", WrapScrollable(VisualTab()));
+        }
+
+        UIElement WrapScrollable(UIElement content)
+        {
+            float maxHeight = Math.Clamp(Layout.Current.Bounds.Height * 0.56f, 260f, 520f);
+            return new ScrollableVerticalPanel(content, maxHeight);
         }
 
         UIElement GeneralTab()
@@ -225,9 +258,44 @@ namespace ChartPlayer
             VerticalStack vStack = new VerticalStack() { ChildSpacing = 10, HorizontalAlignment = EHorizontalAlignment.Stretch };
 
             vStack.Children.Add(CreateTextToggleOption("ShowGrid", newSettings, "Show grid on highway: ", "Show", "Hide"));
-            vStack.Children.Add(CreateTextToggleOption("ShowNotes", newSettings, "Show notes on highway: ", "Show", "Hide"));
+            vStack.Children.Add(CreateTextToggleOption("ShowNotes", newSettings, "Show fret numbers under notes: ", "Show", "Hide"));
+            vStack.Children.Add(CreateCameraModeOption(newSettings));
+            vStack.Children.Add(new VisualEffectsSettingsPanel(newSettings));
 
             return vStack;
+        }
+
+        UIElement CreateCameraModeOption(SongPlayerSettings settings)
+        {
+            HorizontalStack hStack = new HorizontalStack()
+            {
+                HorizontalAlignment = EHorizontalAlignment.Stretch,
+                ChildSpacing = 20
+            };
+
+            hStack.Children.Add(new TextBlock("Camera Mode:") { VerticalAlignment = EVerticalAlignment.Center });
+            hStack.Children.Add(new UIElement { HorizontalAlignment = EHorizontalAlignment.Stretch });
+
+            DropDown<EHighwayCameraMode> dropDown = new DropDown<EHighwayCameraMode>()
+            {
+                HorizontalAlignment = EHorizontalAlignment.Left,
+                DesiredWidth = 140
+            };
+
+            dropDown.SetItems(Enum.GetValues<EHighwayCameraMode>().Select(mode => (mode.ToString(), mode)));
+            dropDown.SelectValue(mode => mode == settings.HighwayCameraMode);
+
+            dropDown.SelectAction = delegate
+            {
+                settings.HighwayCameraMode = dropDown.Value;
+                if (ChartPlayerGame.Instance.Scene3D is FretPlayerScene3D fretScene)
+                {
+                    fretScene.HighwayCamera.Mode = dropDown.Value;
+                }
+            };
+
+            hStack.Children.Add(dropDown);
+            return hStack;
         }
 
         void ShowDrumMidiConfig()
@@ -241,11 +309,10 @@ namespace ChartPlayer
 
         void Cancel()
         {
-            // Revert the immediately-applied grid toggle if the user cancels
+            // Revert the immediately-applied visual settings if the user cancels
             if (ChartPlayerGame.Instance.Scene3D is ChartScene3D scene)
             {
-                scene.ShowGrid = oldSettings.ShowGrid;
-                scene.ShowNotes = oldSettings.ShowNotes;
+                oldSettings.ApplyToScene(scene);
             }
         }
 
@@ -276,11 +343,13 @@ namespace ChartPlayer
                 {
                     prop.SetValue(obj, !(bool)prop.GetValue(obj));
 
-                    // Apply the grid toggle immediately, without needing "Apply"
-                    if (property == "ShowGrid" && ChartPlayerGame.Instance.Scene3D is ChartScene3D scene)
+                    // Apply visual toggles immediately, without needing "Apply"
+                    if (ChartPlayerGame.Instance.Scene3D is ChartScene3D scene)
                     {
-                        scene.ShowGrid = (bool)prop.GetValue(obj);
-                        scene.ShowNotes = (bool)prop.GetValue(obj);
+                        if (property == "ShowGrid")
+                            scene.ShowGrid = (bool)prop.GetValue(obj);
+                        else if (property == "ShowNotes")
+                            scene.ShowNotes = (bool)prop.GetValue(obj);
                     }
 
                     // The two texts can differ in width
@@ -429,6 +498,13 @@ namespace ChartPlayer
         {
             foreach (PropertyInfo property in typeof(SongPlayerSettings).GetProperties().Where(p => p.CanWrite))
             {
+                if (property.Name == nameof(SongPlayerSettings.VisualEffects))
+                {
+                    var sourceList = fromSettings.VisualEffects ?? VisualEffectStack.CreateDefaultConfigs();
+                    toSettings.VisualEffects = sourceList.Select(e => e.Clone()).ToList();
+                    continue;
+                }
+
                 property.SetValue(toSettings, property.GetValue(fromSettings, null), null);
             }
         }
