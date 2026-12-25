@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -16,8 +16,13 @@ namespace ChartPlayer
     {
         public static SongPlayerInterface Instance { get; private set; }
 
+        public const float LoopLeadInSeconds = 0.5f;
+        public const float LoopEndPauseSeconds = 0.2f;
+
         public float LoopMarkerStartSecond { get; set; } = -1;
         public float LoopMarkerEndSecond { get; set; } = -1;
+
+        long loopPauseUntilTimestamp = 0;
 
         SongListDisplay songList = new SongListDisplay();
         SongIndex songIndex;
@@ -307,7 +312,7 @@ namespace ChartPlayer
                         new HelpSection("Song outline (top)")
                             .Add("Click", "Go to a section")
                             .Add("Shift+click", "Go to that point")
-                            .Add("Double-click", "Loop a section, or stop"),
+                            .Add("Double-click", "Set loop start / end at cursor"),
                         new HelpSection("Looping")
                             .Add("[", "Loop start (set / clear)")
                             .Add("]", "Loop end (set / clear)"),
@@ -855,8 +860,7 @@ namespace ChartPlayer
                 else
                 {
                     // A new song: the last one's repeat section doesn't apply (a reload keeps it)
-                    LoopMarkerStartSecond = -1;
-                    LoopMarkerEndSecond = -1;
+                    ClearLoopMarkers();
 
                     SongStatsEntry stats = songIndex.GetSongStats(song, songList.CurrentInstrument);
 
@@ -978,8 +982,22 @@ namespace ChartPlayer
             }
         }
 
+        public void ClearLoopMarkers()
+        {
+            LoopMarkerStartSecond = -1;
+            LoopMarkerEndSecond = -1;
+            loopPauseUntilTimestamp = 0;
+        }
+
+        public float GetLoopLeadInStart()
+        {
+            return Math.Max(0.0f, LoopMarkerStartSecond - LoopLeadInSeconds);
+        }
+
         public void ToggleLoopStart(float second)
         {
+            loopPauseUntilTimestamp = 0;
+
             if (LoopMarkerStartSecond == -1)
             {
                 if ((LoopMarkerEndSecond == -1) || (LoopMarkerEndSecond > second))
@@ -995,6 +1013,8 @@ namespace ChartPlayer
 
         public void ToggleLoopEnd(float second)
         {
+            loopPauseUntilTimestamp = 0;
+
             if (LoopMarkerEndSecond == -1)
             {
                 if ((LoopMarkerStartSecond == -1) || (LoopMarkerStartSecond < second))
@@ -1067,6 +1087,8 @@ namespace ChartPlayer
 
         public void TogglePaused()
         {
+            loopPauseUntilTimestamp = 0;
+
             if (songPlayer != null)
             {
                 songPlayer.Paused = !songPlayer.Paused;
@@ -1251,15 +1273,38 @@ namespace ChartPlayer
             }
         }
 
-        public void CheckLoopMarkers()       
+        public void CheckLoopMarkers()
         {
-            if (LoopMarkerStartSecond != -1 && LoopMarkerEndSecond != -1)
+            if (LoopMarkerStartSecond == -1 || LoopMarkerEndSecond == -1 || LoopMarkerEndSecond <= LoopMarkerStartSecond)
             {
-                if (songPlayer.CurrentSecond > LoopMarkerEndSecond)
+                loopPauseUntilTimestamp = 0;
+                return;
+            }
+
+            if (loopPauseUntilTimestamp > 0)
+            {
+                if (System.Diagnostics.Stopwatch.GetTimestamp() >= loopPauseUntilTimestamp)
                 {
-                    SeekTime(LoopMarkerStartSecond);
+                    loopPauseUntilTimestamp = 0;
+                    SeekTime(GetLoopLeadInStart());
+
+                    if (songPlayer.Paused)
+                    {
+                        songPlayer.Paused = false;
+                        pauseButton.SetPressed(false);
+                    }
                 }
-            }           
+
+                return;
+            }
+
+            if (!songPlayer.Paused && songPlayer.CurrentSecond >= LoopMarkerEndSecond)
+            {
+                songPlayer.Paused = true;
+                pauseButton.SetPressed(true);
+                loopPauseUntilTimestamp = System.Diagnostics.Stopwatch.GetTimestamp() +
+                    (long)(LoopEndPauseSeconds * System.Diagnostics.Stopwatch.Frequency);
+            }
         }
 
         
@@ -1582,31 +1627,43 @@ namespace ChartPlayer
             if (songPlayer == null)
                 return false;
 
-            float time = endTime * ((touch.Position.X - ContentBounds.X) / ContentBounds.Width);
+            float time = Math.Clamp(endTime * ((touch.Position.X - ContentBounds.X) / ContentBounds.Width), 0.0f, endTime);
 
-            if (IsDoubleTap(touch, this) && (sections.Count > 0))
+            if (IsDoubleTap(touch, this))
             {
-                foreach (SongSection section in sections)
+                SongPlayerInterface playerUi = SongPlayerInterface.Instance;
+
+                if (playerUi.LoopMarkerStartSecond == -1)
                 {
-                    if ((time >= section.StartTime) && (time < section.EndTime))
+                    playerUi.LoopMarkerStartSecond = time;
+                    playerUi.LoopMarkerEndSecond = -1;
+                }
+                else if (playerUi.LoopMarkerEndSecond == -1)
+                {
+                    if (Math.Abs(time - playerUi.LoopMarkerStartSecond) < 0.25f)
                     {
-                        if ((SongPlayerInterface.Instance.LoopMarkerStartSecond == section.StartTime) &&
-                            (SongPlayerInterface.Instance.LoopMarkerEndSecond == section.EndTime))
-                        {
-                            SongPlayerInterface.Instance.LoopMarkerStartSecond = -1;
-                            SongPlayerInterface.Instance.LoopMarkerEndSecond = -1;
-                        }
-                        else
-                        {
-                            SongPlayerInterface.Instance.LoopMarkerStartSecond = section.StartTime;
-                            SongPlayerInterface.Instance.LoopMarkerEndSecond = section.EndTime;
-
-                            songPlayer.SeekTime(section.StartTime);
-                        }
-
-                        break;
+                        playerUi.ClearLoopMarkers();
+                    }
+                    else if (time < playerUi.LoopMarkerStartSecond)
+                    {
+                        playerUi.LoopMarkerEndSecond = playerUi.LoopMarkerStartSecond;
+                        playerUi.LoopMarkerStartSecond = time;
+                        playerUi.SeekTime(playerUi.GetLoopLeadInStart());
+                    }
+                    else
+                    {
+                        playerUi.LoopMarkerEndSecond = time;
+                        playerUi.SeekTime(playerUi.GetLoopLeadInStart());
                     }
                 }
+                else
+                {
+                    // Loop already defined: start a fresh selection at the cursor
+                    playerUi.ClearLoopMarkers();
+                    playerUi.LoopMarkerStartSecond = time;
+                }
+
+                return true;
             }
             else
             {
@@ -1632,8 +1689,6 @@ namespace ChartPlayer
 
                 return true;
             }
-
-            return false;
         }
 
         public override void HandleInput(InputManager inputManager)
@@ -1671,9 +1726,11 @@ namespace ChartPlayer
             lineColor.A = 128;
 
             UIColor loopMarkerStartColor = UIColor.Green;
-            loopMarkerStartColor.A = 128;
+            loopMarkerStartColor.A = 192;
             UIColor loopMarkerEndColor = UIColor.Red;
-            loopMarkerStartColor.A = 128;
+            loopMarkerEndColor.A = 192;
+            UIColor loopRangeColor = new UIColor(0.3f, 0.85f, 0.45f, 1.0f);
+            loopRangeColor.A = 48;
             float currentTime = songPlayer.CurrentSecond;
 
             for (int i = 0; i < sections.Count; i++)
@@ -1704,6 +1761,13 @@ namespace ChartPlayer
             int loopMarkerEndPixel = (int)(((float)SongPlayerInterface.Instance.LoopMarkerEndSecond / endTime) * ContentBounds.Width);
 
             Layout.Current.GraphicsContext.DrawRectangle(new RectF(ContentBounds.X + playPixel - 1, (int)ContentBounds.Top, 2, (int)ContentBounds.Height), lineColor);
+
+            if (SongPlayerInterface.Instance.LoopMarkerStartSecond != -1 && SongPlayerInterface.Instance.LoopMarkerEndSecond != -1)
+            {
+                int rangeLeft = Math.Min(loopMarkerStartPixel, loopMarkerEndPixel);
+                int rangeWidth = Math.Max(1, Math.Abs(loopMarkerEndPixel - loopMarkerStartPixel));
+                Layout.Current.GraphicsContext.DrawRectangle(new RectF(ContentBounds.X + rangeLeft, (int)ContentBounds.Top, rangeWidth, (int)ContentBounds.Height), loopRangeColor);
+            }
 
             if (SongPlayerInterface.Instance.LoopMarkerStartSecond != -1)
             {
