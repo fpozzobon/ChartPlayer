@@ -16,6 +16,7 @@ namespace ChartPlayer
         static string[] stringColorNames = { "Green", "Red", "Yellow", "Cyan", "Orange", "Green", "Purple" };
 
         public bool DisplayNotes { get; set; } = true;
+        public bool ShowFretInlays { get; set; } = true;
         public float DetectSemitoneOffset { get; set; } = 0;
         public NoteDetector NoteDetector { get; private set; }
         public static NoteDetector ActiveNoteDetector { get; private set; }
@@ -26,7 +27,7 @@ namespace ChartPlayer
         public float StartTime => startTime;
         public int CurrentStreak => currentStreak;
 
-        static readonly int[] FretInlayPositions = { 3, 5, 7, 9, 12, 15, 17, 19, 21, 24 };
+        static readonly int[] FretInlayPositions = { 3, 5, 7, 9, 12, 15, 17, 19, 22, 24 };
         const float CameraLookaheadSeconds = 2.5f;
 
         float targetFocusFret = 2;
@@ -311,13 +312,20 @@ namespace ChartPlayer
 
             float camMinFret = minFret;
             float camMaxFret = maxFret;
+            float anticipatedFocusFret = targetFocusFret;
+
             List<SongNote> allNotes = player.SongInstrumentNotes?.Notes;
+            List<SongChord> allChords = player.SongInstrumentNotes?.Chords;
+
             if (allNotes != null && allNotes.Count > 0)
             {
                 float lookMin = float.MaxValue;
                 float lookMax = float.MinValue;
-                float allMin = float.MaxValue;
-                float allMax = float.MinValue;
+                float fallbackMin = float.MaxValue;
+                float fallbackMax = float.MinValue;
+                float weightedFretSum = 0.0f;
+                float weightSum = 0.0f;
+
                 int scanStart = GetStartNote<SongNote>(currentTime, 0.25f, startNotePosition, allNotes);
                 float windowEnd = currentTime + CameraLookaheadSeconds;
 
@@ -327,18 +335,48 @@ namespace ChartPlayer
                     if (note.TimeOffset > windowEnd)
                         break;
 
-                    if (note.EndTime < currentTime - 0.25f)
+                    if (note.EndTime < currentTime - 0.15f)
                         continue;
 
-                    if (note.Fret > 0)
+                    float timeAhead = Math.Max(0.0f, note.TimeOffset - currentTime);
+                    // Bell-shaped lookahead weight: peaks ~1.0s ahead so the slow glide anticipates jumps smoothly
+                    float weight = 1.0f / (1.0f + Math.Abs(timeAhead - 1.0f));
+
+                    float noteMin = float.MaxValue;
+                    float noteMax = float.MinValue;
+
+                    if (note.ChordID >= 0 && allChords != null && note.ChordID < allChords.Count)
                     {
-                        lookMin = Math.Min(lookMin, note.Fret);
-                        lookMax = Math.Max(lookMax, note.Fret);
+                        SongChord chord = allChords[note.ChordID];
+                        for (int s = 0; s < chord.Frets.Count; s++)
+                        {
+                            int cf = chord.Frets[s];
+                            if (cf > 0)
+                            {
+                                noteMin = Math.Min(noteMin, cf);
+                                noteMax = Math.Max(noteMax, cf);
+                            }
+                        }
                     }
-                    else
+                    else if (note.Fret > 0)
                     {
-                        allMin = Math.Min(allMin, note.HandFret);
-                        allMax = Math.Max(allMax, note.HandFret + 3);
+                        noteMin = note.Fret;
+                        noteMax = note.Fret;
+                    }
+
+                    if (noteMin <= noteMax)
+                    {
+                        lookMin = Math.Min(lookMin, noteMin);
+                        lookMax = Math.Max(lookMax, noteMax);
+
+                        float noteCenter = (noteMin + noteMax) * 0.5f;
+                        weightedFretSum += noteCenter * weight;
+                        weightSum += weight;
+                    }
+                    else if (note.HandFret > 0)
+                    {
+                        fallbackMin = Math.Min(fallbackMin, note.HandFret);
+                        fallbackMax = Math.Max(fallbackMax, note.HandFret + 3);
                     }
                 }
 
@@ -347,14 +385,19 @@ namespace ChartPlayer
                     camMinFret = lookMin;
                     camMaxFret = lookMax;
                 }
-                else if (allMin <= allMax)
+                else if (fallbackMin <= fallbackMax)
                 {
-                    camMinFret = allMin;
-                    camMaxFret = allMax;
+                    camMinFret = fallbackMin;
+                    camMaxFret = fallbackMax;
+                }
+
+                if (weightSum > 0.0001f)
+                {
+                    anticipatedFocusFret = weightedFretSum / weightSum;
                 }
             }
 
-            fretCamera.Update(camMinFret, camMaxFret, targetFocusFret, -(float)(currentTime * timeScale), frameDeltaSeconds, snapImmediately);
+            fretCamera.Update(camMinFret, camMaxFret, anticipatedFocusFret, -(float)(currentTime * timeScale), frameDeltaSeconds, snapImmediately);
             prevSongTime = currentTime;
         }
 
@@ -374,8 +417,14 @@ namespace ChartPlayer
             if (px == null)
                 return;
 
+            float z = startTime * -timeScale;
+            float bottomY = GetStringHeight(0);
+            float topY = GetStringHeight(numStrings - 1);
+            float centerY = (bottomY + topY) * 0.5f;
+            float doubleOffsetY = (topY - bottomY) * 0.2f;
+
             UIColor inlayColor = new UIColor(0.85f, 0.9f, 1.0f, 1.0f);
-            inlayColor.A = ShowGrid ? (byte)36 : (byte)18;
+            inlayColor.A = ShowGrid ? (byte)72 : (byte)40;
 
             for (int i = 0; i < FretInlayPositions.Length; i++)
             {
@@ -383,20 +432,32 @@ namespace ChartPlayer
                 if (fret > numFrets)
                     break;
 
-                float centerFret = fret - 0.5f;
+                float fretStartX = GetFretPosition(fret - 1);
+                float fretEndX = GetFretPosition(fret);
+                float centerX = (fretStartX + fretEndX) * 0.5f;
+                float fretWidth = fretEndX - fretStartX;
+                float halfSize = Math.Clamp(fretWidth * 0.16f, 0.55f, 1.4f);
+
                 if (fret == 12 || fret == 24)
                 {
-                    float offsetZ = 0.09f * (NoteDisplaySeconds / 3.0f);
-                    DrawFlatImage(px, centerFret, startTime + (offsetZ * 0.6f), startTime + (offsetZ * 2.2f), 0.01f, inlayColor, 0.018f);
-                    DrawFlatImage(px, centerFret, endTime - (offsetZ * 2.2f), endTime - (offsetZ * 0.6f), 0.01f, inlayColor, 0.018f);
-                    DrawFlatImage(px, centerFret - 0.14f, startTime, endTime, 0.005f, inlayColor, 0.009f);
-                    DrawFlatImage(px, centerFret + 0.14f, startTime, endTime, 0.005f, inlayColor, 0.009f);
+                    DrawInlayDot(px, centerX, centerY - doubleOffsetY, z, halfSize, inlayColor);
+                    DrawInlayDot(px, centerX, centerY + doubleOffsetY, z, halfSize, inlayColor);
                 }
                 else
                 {
-                    DrawFlatImage(px, centerFret, startTime, endTime, 0.005f, inlayColor, 0.011f);
+                    DrawInlayDot(px, centerX, centerY, z, halfSize, inlayColor);
                 }
             }
+        }
+
+        void DrawInlayDot(UIImage image, float centerX, float centerY, float z, float halfSize, in UIColor color)
+        {
+            float minX = centerX - halfSize;
+            float maxX = centerX + halfSize;
+            float minY = centerY - halfSize;
+            float maxY = centerY + halfSize;
+
+            DrawQuad(image, new Vector3(minX, minY, z), color, new Vector3(minX, maxY, z), color, new Vector3(maxX, maxY, z), color, new Vector3(maxX, minY, z), color);
         }
 
         float ComputeBeatPhase()
@@ -440,8 +501,6 @@ namespace ChartPlayer
                     {
                         DrawFretTimeLine(fret, 0, startTime, endTime, whiteHalfAlpha);
                     }
-
-                    DrawFretInlays();
 
                     minFret = numFrets;
                     maxFret = 0;
@@ -673,6 +732,9 @@ namespace ChartPlayer
                     }
 
                     // Draw the front section
+                    if (ShowFretInlays)
+                        DrawFretInlays();
+
                     for (int str = 0; str < numStrings; str++)
                     {
                         UIColor color = GetStringColor(str);

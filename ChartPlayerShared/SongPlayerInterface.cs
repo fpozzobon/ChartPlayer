@@ -944,6 +944,13 @@ namespace ChartPlayer
             loopPauseUntilTimestamp = 0;
         }
 
+        public void SetLoopMarkerHover(bool isHovering)
+        {
+            bool shouldShowCursor = !isHovering &&
+                (songPlayer == null || songPlayer.Paused || mouseIdleFrames <= 200);
+            ChartPlayerGame.Instance.Plugin.IsMouseVisible = shouldShowCursor;
+        }
+
         public float GetLoopLeadInStart()
         {
             return Math.Max(0.0f, LoopMarkerStartSecond - LoopLeadInSeconds);
@@ -1151,6 +1158,11 @@ namespace ChartPlayer
             loopPauseUntilTimestamp = 0;
             if (songPlayer != null)
             {
+                if (songPlayer.Paused && LoopMarkerStartSecond >= 0 && LoopMarkerEndSecond > LoopMarkerStartSecond)
+                {
+                    SeekTime(GetLoopLeadInStart());
+                }
+
                 songPlayer.Paused = !songPlayer.Paused;
             }
 
@@ -1240,12 +1252,10 @@ namespace ChartPlayer
 
         void ReplaySong()
         {
-            if (songPlayer != null)
+            if (currentSong != null)
             {
-                if (songPlayer.Paused)
-                    TogglePaused();
-
-                songPlayer.SeekTime(0);
+                ClearLoopMarkers();
+                LoadSong(currentSong, currentInstrumentType, currentPartName, currentAudioName, previous: null);
             }
 
             HideEndSongMenu();
@@ -1577,6 +1587,10 @@ namespace ChartPlayer
         float maxDensity;
         float endTime;
         List<SongSection> sections;
+        bool isDraggingTime;
+        float dragStartTime;
+        bool draggedTimeRange;
+        int draggedLoopMarker;
 
         public SongSectionInterface()
         {
@@ -1721,13 +1735,33 @@ public override bool HandleTouch(in Touch touch)
             }
             else
             {
-                if ((touch.TouchState == ETouchState.Pressed) || (touch.TouchState == ETouchState.Moved))
+                if (touch.TouchState == ETouchState.Pressed)
                 {
+                    CaptureTouch(touch);
+                    isDraggingTime = true;
+                    draggedTimeRange = false;
+                    draggedLoopMarker = 0;
+                    dragStartTime = time;
+
+                    SongPlayerInterface playerUi = SongPlayerInterface.Instance;
+                    float startX = ContentBounds.X + (playerUi.LoopMarkerStartSecond / endTime * ContentBounds.Width);
+                    float endX = ContentBounds.X + (playerUi.LoopMarkerEndSecond / endTime * ContentBounds.Width);
+                    bool nearStart = playerUi.LoopMarkerStartSecond >= 0 && Math.Abs(touch.Position.X - startX) <= 10;
+                    bool nearEnd = playerUi.LoopMarkerEndSecond >= 0 && Math.Abs(touch.Position.X - endX) <= 10;
+
+                    if (nearStart || nearEnd)
+                    {
+                        draggedLoopMarker = nearStart && nearEnd
+                            ? (Math.Abs(touch.Position.X - startX) <= Math.Abs(touch.Position.X - endX) ? 1 : 2)
+                            : (nearStart ? 1 : 2);
+                        return true;
+                    }
+
                     if (Layout.Current.InputManager.IsDown("PreciseClick") || (sections.Count == 0))
                     {
                         SongPlayerInterface.Instance.SeekTime(time);
                     }
-                    else if (touch.TouchState == ETouchState.Pressed)
+                    else
                     {
                         foreach (SongSection section in sections)
                         {
@@ -1739,6 +1773,43 @@ public override bool HandleTouch(in Touch touch)
                             }
                         }
                     }
+                }
+                else if (touch.TouchState == ETouchState.Moved && isDraggingTime)
+                {
+                    if (draggedLoopMarker == 1)
+                    {
+                        SongPlayerInterface playerUi = SongPlayerInterface.Instance;
+                        float maxStartTime = playerUi.LoopMarkerEndSecond >= 0
+                            ? playerUi.LoopMarkerEndSecond - 0.05f
+                            : endTime;
+                        playerUi.LoopMarkerStartSecond = Math.Clamp(time, 0, maxStartTime);
+                    }
+                    else if (draggedLoopMarker == 2)
+                    {
+                        SongPlayerInterface playerUi = SongPlayerInterface.Instance;
+                        float minEndTime = playerUi.LoopMarkerStartSecond >= 0
+                            ? playerUi.LoopMarkerStartSecond + 0.05f
+                            : 0;
+                        playerUi.LoopMarkerEndSecond = Math.Clamp(time, minEndTime, endTime);
+                    }
+                    else if (Math.Abs(time - dragStartTime) > 0.1f)
+                    {
+                        draggedTimeRange = true;
+                        SongPlayerInterface playerUi = SongPlayerInterface.Instance;
+                        playerUi.LoopMarkerStartSecond = Math.Min(dragStartTime, time);
+                        playerUi.LoopMarkerEndSecond = Math.Max(dragStartTime, time);
+                    }
+                }
+                else if (touch.TouchState == ETouchState.Released || touch.TouchState == ETouchState.Invalid)
+                {
+                    if (isDraggingTime && draggedTimeRange)
+                    {
+                        SongPlayerInterface.Instance.SeekTime(SongPlayerInterface.Instance.GetLoopLeadInStart());
+                    }
+                    isDraggingTime = false;
+                    draggedTimeRange = false;
+                    draggedLoopMarker = 0;
+                    ReleaseTouch();
                 }
 
                 return true;
@@ -1812,6 +1883,14 @@ public override bool HandleTouch(in Touch touch)
             int loopMarkerStartPixel = (int)(((float)SongPlayerInterface.Instance.LoopMarkerStartSecond / endTime) * ContentBounds.Width);
             int loopMarkerEndPixel = (int)(((float)SongPlayerInterface.Instance.LoopMarkerEndSecond / endTime) * ContentBounds.Width);
 
+            if (SongPlayerInterface.Instance.LoopMarkerStartSecond >= 0 && SongPlayerInterface.Instance.LoopMarkerEndSecond > SongPlayerInterface.Instance.LoopMarkerStartSecond)
+            {
+                UIColor selectionColor = UIColor.Orange;
+                selectionColor.A = 48;
+                Layout.Current.GraphicsContext.DrawRectangle(new RectF(ContentBounds.X + loopMarkerStartPixel, (int)ContentBounds.Top,
+                    loopMarkerEndPixel - loopMarkerStartPixel, (int)ContentBounds.Height), selectionColor);
+            }
+
             Layout.Current.GraphicsContext.DrawRectangle(new RectF(ContentBounds.X + playPixel - 1, (int)ContentBounds.Top, 2, (int)ContentBounds.Height), lineColor);
 
             if (SongPlayerInterface.Instance.LoopMarkerStartSecond != -1)
@@ -1822,6 +1901,27 @@ public override bool HandleTouch(in Touch touch)
             {
                 Layout.Current.GraphicsContext.DrawRectangle(new RectF(ContentBounds.X + loopMarkerEndPixel - 1, (int)ContentBounds.Top, 2, (int)ContentBounds.Height), loopMarkerEndColor);
             }          
+
+            Vector2 mousePosition = Layout.Current.InputManager.MousePosition;
+            bool overStartMarker = SongPlayerInterface.Instance.LoopMarkerStartSecond >= 0 &&
+                Math.Abs(mousePosition.X - (ContentBounds.X + loopMarkerStartPixel)) <= 10 &&
+                mousePosition.Y >= ContentBounds.Top && mousePosition.Y <= ContentBounds.Bottom;
+            bool overEndMarker = SongPlayerInterface.Instance.LoopMarkerEndSecond >= 0 &&
+                Math.Abs(mousePosition.X - (ContentBounds.X + loopMarkerEndPixel)) <= 10 &&
+                mousePosition.Y >= ContentBounds.Top && mousePosition.Y <= ContentBounds.Bottom;
+            bool overLoopMarker = overStartMarker || overEndMarker;
+            SongPlayerInterface.Instance.SetLoopMarkerHover(overLoopMarker);
+
+            if (overLoopMarker)
+            {
+                // A compact double arrow gives the native cursor a clear drag affordance over loop markers.
+                int cursorX = (int)mousePosition.X + 12;
+                int cursorY = (int)mousePosition.Y + 12;
+                UIColor cursorColor = UIColor.White;
+                Layout.Current.GraphicsContext.DrawRectangle(new RectF(cursorX - 6, cursorY - 1, 12, 3), cursorColor);
+                Layout.Current.GraphicsContext.DrawRectangle(new RectF(cursorX - 8, cursorY - 3, 3, 7), cursorColor);
+                Layout.Current.GraphicsContext.DrawRectangle(new RectF(cursorX + 5, cursorY - 3, 3, 7), cursorColor);
+            }
         }
     }
 

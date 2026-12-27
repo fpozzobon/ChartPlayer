@@ -157,4 +157,4 @@ jobs:
         done
 
         gh release create "$TAG" "${assets[@]}" \
-          --verify-tag --draft --title "ChartPlayer $VERSION" --notes "" "${flags[@]}"
+          --verify-tag --draft --title "ChartPlayer - Woody's touch $VERSION" --notes "" "${flags[@]}"

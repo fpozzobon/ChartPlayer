@@ -34,6 +34,7 @@ namespace ChartPlayer
         public bool BassUsingGuitar { get; set; } = false;
         public bool ShowGrid { get; set; } = true;
         public bool ShowNotes { get; set; } = true;
+        public bool ShowFretInlays { get; set; } = true;
         public EHighwayCameraMode HighwayCameraMode { get; set; } = EHighwayCameraMode.Dynamic;
         public List<VisualEffectConfig> VisualEffects { get; set; }
         public float NoteDisplaySeconds { get; set; } = 3;
@@ -70,6 +71,8 @@ namespace ChartPlayer
             scene.LeftyMode = LeftyMode;
             scene.ShowGrid = ShowGrid;
             scene.ShowNotes = ShowNotes;
+            if (scene is FretPlayerScene3D fretboardScene)
+                fretboardScene.ShowFretInlays = ShowFretInlays;
 
             if (scene is FretPlayerScene3D fretScene)
             {
@@ -326,6 +329,7 @@ namespace ChartPlayer
 
             vStack.Children.Add(CreateTextToggleOption("ShowGrid", newSettings, "Show grid on highway: ", "Show", "Hide"));
             vStack.Children.Add(CreateTextToggleOption("ShowNotes", newSettings, "Show fret numbers under notes: ", "Show", "Hide"));
+            vStack.Children.Add(CreateTextToggleOption("ShowFretInlays", newSettings, "Show fretboard position markers: ", "Show", "Hide"));
             vStack.Children.Add(CreateCameraModeOption(newSettings));
             vStack.Children.Add(new VisualEffectsSettingsPanel(newSettings));
 
@@ -417,6 +421,8 @@ namespace ChartPlayer
                             scene.ShowGrid = (bool)prop.GetValue(obj);
                         else if (property == "ShowNotes")
                             scene.ShowNotes = (bool)prop.GetValue(obj);
+                        else if (property == "ShowFretInlays" && scene is FretPlayerScene3D fretScene)
+                            fretScene.ShowFretInlays = (bool)prop.GetValue(obj);
                     }
 
                     // The two texts can differ in width
