@@ -37,6 +37,17 @@ namespace ChartPlayer
             NoteDisplayDistance = 300;
         }
 
+        public override void Stop()
+        {
+            try
+            {
+                if (ChartPlayerGame.Instance?.Plugin != null && ChartPlayerGame.Instance.Plugin.MidiHandler == this)
+                    ChartPlayerGame.Instance.Plugin.MidiHandler = null;
+            }
+            catch { }
+            base.Stop();
+        }
+
         public void HandleNoteOn(int channel, int noteNumber, float velocity, int sampleOffset)
         {
             DrumHit? hit = DrumMidiDeviceConfiguration.CurrentMap.HandleNoteOn(channel, noteNumber, velocity, sampleOffset, isLive: true);

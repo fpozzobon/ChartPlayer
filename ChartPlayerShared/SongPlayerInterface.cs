@@ -268,77 +268,6 @@ namespace ChartPlayer
             };
             leftButtonWrapper.Content = leftButtonStack;
 
-            TextButton songsButton = new TextButton("Songs")
-            {
-                VerticalAlignment = EVerticalAlignment.Stretch,
-                ClickAction = ShowSongs
-            };
-            leftButtonStack.Children.Add(songsButton);
-
-            TextButton optionsButton = new TextButton("Options")
-            {
-                VerticalAlignment = EVerticalAlignment.Stretch,
-                ClickAction = delegate
-                {
-                    ChartPlayerGame.Instance.Plugin.IsMouseVisible = true;
-
-                    if (songPlayer != null)
-                    {
-                        if (!songPlayer.Paused)
-                            TogglePaused();
-                    }
-
-                    Layout.Current.ShowPopup(settingsInterface);
-                }
-            };
-            leftButtonStack.Children.Add(optionsButton);
-
-            TextButton helpButton = new TextButton("?")
-            {
-                VerticalAlignment = EVerticalAlignment.Stretch,
-                ClickAction = delegate
-                {
-                    ChartPlayerGame.Instance.Plugin.IsMouseVisible = true;
-
-                    // As for Options: the song waits while the help is read
-                    if ((songPlayer != null) && !songPlayer.Paused)
-                        TogglePaused();
-
-                    Layout.Current.ShowPopup(new HelpDialog(
-                        new HelpSection("Playback")
-                            .Add("Space, click", "Pause / resume")
-                            .Add("Drag", "Scrub")
-                            .Add("Left / Right", "Step back / forward")
-                            .Add("Wheel", "Step back / forward")
-                            .Add("Esc", "Song list"),
-                        new HelpSection("Song outline (top)")
-                            .Add("Click", "Go to a section")
-                            .Add("Shift+click", "Go to that point")
-                            .Add("Double-click", "Set loop start / end at cursor"),
-                        new HelpSection("Looping")
-                            .Add("[", "Loop start (set / clear)")
-                            .Add("]", "Loop end (set / clear)"),
-                        new HelpSection("Bottom bar")
-                            .Add("Speed", "Slow down (same pitch)")
-                            .Add("- 0 +", "Transpose (semitones)")
-                            .Add("Notes", "Hide notes (guitar, bass)")
-                            .Add("Tuner", "Tuner (guitar, bass)")
-                            .Add("Score", "Notes hit / played")
-                            .Add("Options", "Song folder, display, audio"),
-                        new HelpSection("Window")
-                            .Add("F11, Alt+Enter", "Fullscreen"),
-                        new HelpSection("Voice (say \"check one two\" first)")
-                            .Add("Play ...", "A title, an artist, or \"title by artist\"")
-                            .Add("Pause / continue", "Pause / resume")
-                            .Add("Restart", "Play from the beginning")
-                            .Add("Loop start / end", "Set / clear")
-                            .Add("Add / remove tag ...", "Tag this song (\"favorite\" too)")
-                            .Add("Show tag ...", "Song list, only that tag")
-                            .Add("Show songs", "Song list")));
-                }
-            };
-            leftButtonStack.Children.Add(helpButton);
-
             hideNotesButton = new TextToggleButton("Notes", "Notes")
             {
                 VerticalAlignment = EVerticalAlignment.Stretch,
@@ -1185,6 +1114,70 @@ namespace ChartPlayer
 
             items.Add(new ContextMenuItem()
             {
+                Text = "Options",
+                SelectAction = delegate
+                {
+                    ChartPlayerGame.Instance.Plugin.IsMouseVisible = true;
+                    Layout.Current.ShowPopup(settingsInterface);
+                }
+            });
+
+            items.Add(new ContextMenuItem()
+            {
+                Text = "Help",
+                SelectAction = delegate
+                {
+                    ChartPlayerGame.Instance.Plugin.IsMouseVisible = true;
+
+                    Layout.Current.ShowPopup(new HelpDialog(
+                        new HelpSection("Playback")
+                            .Add("Space, click", "Pause / resume")
+                            .Add("Drag", "Scrub")
+                            .Add("Left / Right", "Step back / forward")
+                            .Add("Wheel", "Step back / forward")
+                            .Add("Esc", "Song list"),
+                        new HelpSection("Song outline (top)")
+                            .Add("Click", "Go to a section")
+                            .Add("Shift+click", "Go to that point")
+                            .Add("Double-click", "Set loop start / end at cursor"),
+                        new HelpSection("Looping")
+                            .Add("[", "Loop start (set / clear)")
+                            .Add("]", "Loop end (set / clear)"),
+                        new HelpSection("Bottom bar")
+                            .Add("Speed", "Slow down (same pitch)")
+                            .Add("- 0 +", "Transpose (semitones)")
+                            .Add("Notes", "Hide notes (guitar, bass)")
+                            .Add("Tuner", "Tuner (guitar, bass)")
+                            .Add("Score", "Notes hit / played")
+                            .Add("Options", "Song folder, display, audio"),
+                        new HelpSection("Window")
+                            .Add("F11, Alt+Enter", "Fullscreen"),
+                        new HelpSection("Voice (say \"check one two\" first)")
+                            .Add("Play ...", "A title, an artist, or \"title by artist\"")
+                            .Add("Pause / continue", "Pause / resume")
+                            .Add("Restart", "Play from the beginning")
+                            .Add("Loop start / end", "Set / clear")
+                            .Add("Add / remove tag ...", "Tag this song (\"favorite\" too)")
+                            .Add("Show tag ...", "Song list, only that tag")
+                            .Add("Show songs", "Song list")));
+                }
+            });
+
+            if (tunerButton != null && tunerButton.Visible)
+            {
+                items.Add(new ContextMenuItem()
+                {
+                    Text = "Tuner",
+                    SelectAction = delegate
+                    {
+                        tunerWrapper.Visible = !tunerWrapper.Visible;
+                        UpdateContentLayout();
+                    }
+                });
+            }
+
+            items.Add(new ContextMenuItem()
+            {
                 Text = "Quit",
                 SelectAction = QuitSong
             });
@@ -1271,11 +1264,18 @@ namespace ChartPlayer
             if (songPlayer != null)
             {
                 songPlayer.Paused = true;
+                ChartPlayerGame.Instance.Plugin.SetSongPlayer(null);
+                songPlayer = null;
             }
+
+            currentSong = null;
+            songData = null;
 
             if (ChartPlayerGame.Instance.Scene3D != null)
             {
                 ChartPlayerGame.Instance.Scene3D.Stop();
+                ChartPlayerGame.Instance.Scene3D.Dispose();
+                ChartPlayerGame.Instance.Scene3D = null;
             }
 
             ShowSongs();

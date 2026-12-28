@@ -43,6 +43,8 @@ namespace ChartPlayer
             {
                 if (disposing)
                 {
+                    // Stop any background work (note-detection threads, MIDI handling) before releasing GPU resources.
+                    try { Stop(); } catch { }
                     if (quadBatch != null)
                         quadBatch.Dispose();
                 }

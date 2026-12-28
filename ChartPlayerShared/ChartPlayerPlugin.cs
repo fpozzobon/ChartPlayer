@@ -43,7 +43,7 @@ namespace ChartPlayer
             Company = "Nostatic Software";
             Website = "www.nostaticsoftware.com";
             Contact = "contact@nostatic.org";
-            PluginName = "ChartPlayer";
+            PluginName = "ChartPlayer - Woody's Edition";
             PluginCategory = "Fx";
 
             // The version this was built as (the plugin project's <Version>, or CI's)

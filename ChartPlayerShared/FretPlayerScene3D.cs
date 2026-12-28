@@ -28,7 +28,12 @@ namespace ChartPlayer
         public int CurrentStreak => currentStreak;
 
         static readonly int[] FretInlayPositions = { 3, 5, 7, 9, 12, 15, 17, 19, 22, 24 };
-        const float CameraLookaheadSeconds = 2.5f;
+        const float CameraLookaheadSeconds = 6.0f;
+        const float CameraNearWindowSeconds = 2.0f;
+        const float CameraSectionLookaheadSeconds = 4.5f;
+        const float CameraSectionPanLeadSeconds = 1.5f;
+        // How early to start zooming out before a jump to a distant fret range.
+        const float CameraSectionJumpLeadSeconds = 1.5f;
 
         float targetFocusFret = 2;
         int numFrets = 24;
@@ -74,6 +79,9 @@ namespace ChartPlayer
         bool[] currentStringDetected;
         int[] currentStringFingers;
         int startNotePosition = 0;
+        readonly List<(float Time, float Start, float End)> cameraAnchorEvents = new();
+        readonly List<(float Start, float End, float MinFret, float MaxFret)> cameraSectionRanges = new();
+        float cameraAnchorStart = float.NaN;
 
         void NotifyNoteHitEffects(SongNote note, float accuracy01)
         {
@@ -185,6 +193,57 @@ namespace ChartPlayer
             // Sort notes by time and then by string
             player.SongInstrumentNotes.Notes = player.SongInstrumentNotes.Notes.OrderBy(n => n.TimeOffset).ThenByDescending(n => GetStringOffset(n.String)).ToList();
 
+            // Precompute stable camera position events for the whole chart. The
+            // per-frame camera update can then look ahead without rebuilding
+            // anchor zones from every note on every frame.
+            foreach (SongNote note in player.SongInstrumentNotes.Notes)
+            {
+                if (note.HandFret <= 0)
+                    continue;
+
+                float anchorStart = Math.Min(21.0f,
+                    1.0f + (float)Math.Floor((note.HandFret - 1.0f) / 4.0f) * 4.0f);
+                if (cameraAnchorEvents.Count == 0 ||
+                    cameraAnchorEvents[^1].Time != note.TimeOffset ||
+                    cameraAnchorEvents[^1].Start != anchorStart)
+                    cameraAnchorEvents.Add((note.TimeOffset, anchorStart, anchorStart + 4.0f));
+            }
+
+            if (player.SongInstrumentNotes.Sections != null)
+            {
+                foreach (SongSection section in player.SongInstrumentNotes.Sections.OrderBy(s => s.StartTime))
+                {
+                    float sectionMinFret = float.MaxValue;
+                    float sectionMaxFret = float.MinValue;
+                    foreach (SongNote note in player.SongInstrumentNotes.Notes)
+                    {
+                        if (note.TimeOffset < section.StartTime || note.TimeOffset >= section.EndTime)
+                            continue;
+
+                        if (note.ChordID >= 0 && note.ChordID < player.SongInstrumentNotes.Chords.Count)
+                        {
+                            SongChord chord = player.SongInstrumentNotes.Chords[note.ChordID];
+                            foreach (int fret in chord.Frets)
+                            {
+                                if (fret > 0)
+                                {
+                                    sectionMinFret = Math.Min(sectionMinFret, fret);
+                                    sectionMaxFret = Math.Max(sectionMaxFret, fret);
+                                }
+                            }
+                        }
+                        else if (note.Fret > 0)
+                        {
+                            sectionMinFret = Math.Min(sectionMinFret, note.Fret);
+                            sectionMaxFret = Math.Max(sectionMaxFret, note.Fret);
+                        }
+                    }
+
+                    if (sectionMinFret <= sectionMaxFret)
+                        cameraSectionRanges.Add((section.StartTime, section.EndTime, sectionMinFret, sectionMaxFret));
+                }
+            }
+
             // Do a pre-pass on the notes to find spot where we want to add note numbers on the fretboard or re-show the full chord
             SongNote? lastNote = null;
             SongNote?[] lastStringNote = new SongNote?[25];
@@ -268,8 +327,10 @@ namespace ChartPlayer
         {
             if (ActiveNoteDetector == NoteDetector)
                 ActiveNoteDetector = null;
-            NoteDetector.Stop();
-            noteDetectThread.Join();
+            try { NoteDetector.Stop(); } catch { }
+            try { noteDetectThread?.Join(); } catch { }
+            noteDetectThread = null;
+            NoteDetector = null;
         }
 
         public override void ResetScore(float scoreStartSecs)
@@ -299,6 +360,64 @@ namespace ChartPlayer
             base.Draw();
         }
 
+        bool TryGetCameraSectionRange(float time, out float minFret, out float maxFret)
+        {
+            for (int i = 0; i < cameraSectionRanges.Count; i++)
+            {
+                var section = cameraSectionRanges[i];
+                if (time >= section.Start && time < section.End)
+                {
+                    if (i + 1 < cameraSectionRanges.Count)
+                    {
+                        var next = cameraSectionRanges[i + 1];
+                        bool rangesOverlap =
+                            Math.Min(section.MaxFret, next.MaxFret) - Math.Max(section.MinFret, next.MinFret) >= 2.0f;
+                        float lookahead = rangesOverlap ? CameraSectionLookaheadSeconds : CameraSectionJumpLeadSeconds;
+                        if (next.Start - time <= lookahead)
+                        {
+                            // Distant ranges (e.g. 2-7 -> 12-17) stay wide until the
+                            // new section starts, so the last low notes stay visible.
+                            float panLead = rangesOverlap ? CameraSectionPanLeadSeconds : 0.0f;
+
+                            if (next.Start - time > panLead)
+                            {
+                                // Pull back enough to cover both adjacent
+                                // sections first; save the lateral move for the
+                                // final lead-in to the new section.
+                                minFret = Math.Min(section.MinFret, next.MinFret);
+                                maxFret = Math.Max(section.MaxFret, next.MaxFret);
+                            }
+                            else
+                            {
+                                minFret = next.MinFret;
+                                maxFret = next.MaxFret;
+                            }
+                            return true;
+                        }
+                    }
+
+                    minFret = section.MinFret;
+                    maxFret = section.MaxFret;
+                    return true;
+                }
+
+                if (section.Start > time)
+                {
+                    if (section.Start - time <= CameraSectionLookaheadSeconds)
+                    {
+                        minFret = section.MinFret;
+                        maxFret = section.MaxFret;
+                        return true;
+                    }
+                    break;
+                }
+            }
+
+            minFret = 0.0f;
+            maxFret = 0.0f;
+            return false;
+        }
+
         public override void UpdateCamera()
         {
             if (ChartPlayerGame.Instance.Plugin.SongPlayer == null || player == null)
@@ -319,81 +438,202 @@ namespace ChartPlayer
 
             if (allNotes != null && allNotes.Count > 0)
             {
-                float lookMin = float.MaxValue;
-                float lookMax = float.MinValue;
-                float fallbackMin = float.MaxValue;
-                float fallbackMax = float.MinValue;
-                float weightedFretSum = 0.0f;
-                float weightSum = 0.0f;
+                List<(float Time, float Start, float End)> anchorEvents = new();
+                float noteMin = float.MaxValue;
+                float noteMax = float.MinValue;
 
                 int scanStart = GetStartNote<SongNote>(currentTime, 0.25f, startNotePosition, allNotes);
-                float windowEnd = currentTime + CameraLookaheadSeconds;
+                float nearWindowEnd = currentTime + CameraNearWindowSeconds;
+                float lookaheadEnd = currentTime + CameraLookaheadSeconds;
+
+                int anchorLow = 0;
+                int anchorHigh = cameraAnchorEvents.Count;
+                float anchorScanTime = currentTime - 0.25f;
+                while (anchorLow < anchorHigh)
+                {
+                    int mid = anchorLow + ((anchorHigh - anchorLow) / 2);
+                    if (cameraAnchorEvents[mid].Time < anchorScanTime)
+                        anchorLow = mid + 1;
+                    else
+                        anchorHigh = mid;
+                }
+
+                for (int i = anchorLow; i < cameraAnchorEvents.Count; i++)
+                {
+                    var anchorEvent = cameraAnchorEvents[i];
+                    if (anchorEvent.Time > lookaheadEnd)
+                        break;
+                    anchorEvents.Add(anchorEvent);
+                }
 
                 for (int i = scanStart; i < allNotes.Count; i++)
                 {
                     SongNote note = allNotes[i];
-                    if (note.TimeOffset > windowEnd)
+                    if (note.TimeOffset > lookaheadEnd)
                         break;
 
                     if (note.EndTime < currentTime - 0.15f)
                         continue;
 
-                    float timeAhead = Math.Max(0.0f, note.TimeOffset - currentTime);
-                    // Bell-shaped lookahead weight: peaks ~1.0s ahead so the slow glide anticipates jumps smoothly
-                    float weight = 1.0f / (1.0f + Math.Abs(timeAhead - 1.0f));
-
-                    float noteMin = float.MaxValue;
-                    float noteMax = float.MinValue;
-
-                    if (note.ChordID >= 0 && allChords != null && note.ChordID < allChords.Count)
+                    // Only expand directly for individual notes in the immediate near window
+                    if (note.TimeOffset <= nearWindowEnd)
                     {
-                        SongChord chord = allChords[note.ChordID];
-                        for (int s = 0; s < chord.Frets.Count; s++)
+                        if (note.ChordID >= 0 && allChords != null && note.ChordID < allChords.Count)
                         {
-                            int cf = chord.Frets[s];
-                            if (cf > 0)
+                            SongChord chord = allChords[note.ChordID];
+                            for (int s = 0; s < chord.Frets.Count; s++)
                             {
-                                noteMin = Math.Min(noteMin, cf);
-                                noteMax = Math.Max(noteMax, cf);
+                                int cf = chord.Frets[s];
+                                if (cf > 0)
+                                {
+                                    noteMin = Math.Min(noteMin, cf);
+                                    noteMax = Math.Max(noteMax, cf);
+                                }
                             }
                         }
+                        else if (note.Fret > 0)
+                        {
+                            noteMin = Math.Min(noteMin, note.Fret);
+                            noteMax = Math.Max(noteMax, note.Fret);
+                        }
                     }
-                    else if (note.Fret > 0)
+                }
+
+                if (TryGetCameraSectionRange(currentTime, out float sectionMinFret, out float sectionMaxFret))
+                {
+                    camMinFret = sectionMinFret;
+                    camMaxFret = sectionMaxFret;
+
+                    // Narrow the section range to the notes played recently or coming soon,
+                    // so a few far-off notes don't widen the whole section. Never widens it.
+                    float soonMin = float.MaxValue;
+                    float soonMax = float.MinValue;
+                    foreach (SongNote note in allNotes)
                     {
-                        noteMin = note.Fret;
-                        noteMax = note.Fret;
+                        if (note.TimeOffset > currentTime + 6.0f)
+                            break;
+                        if (note.TimeOffset < currentTime - 3.0f)
+                            continue;
+
+                        if (note.ChordID >= 0 && allChords != null && note.ChordID < allChords.Count)
+                        {
+                            foreach (int fret in allChords[note.ChordID].Frets)
+                            {
+                                if (fret > 0)
+                                {
+                                    soonMin = Math.Min(soonMin, fret);
+                                    soonMax = Math.Max(soonMax, fret);
+                                }
+                            }
+                        }
+                        else if (note.Fret > 0)
+                        {
+                            soonMin = Math.Min(soonMin, note.Fret);
+                            soonMax = Math.Max(soonMax, note.Fret);
+                        }
+                    }
+
+                    if (soonMin <= soonMax)
+                    {
+                        camMinFret = Math.Max(camMinFret, Math.Min(soonMin, camMaxFret));
+                        camMaxFret = Math.Min(camMaxFret, Math.Max(soonMax, camMinFret));
+                    }
+
+                    anticipatedFocusFret = (camMinFret + camMaxFret) * 0.5f;
+                }
+                else if (anchorEvents.Count > 0)
+                {
+                    if (float.IsNaN(cameraAnchorStart) || snapImmediately)
+                    {
+                        cameraAnchorStart = float.MaxValue;
+                        for (int i = scanStart - 1; i >= 0; i--)
+                        {
+                            if (allNotes[i].HandFret > 0)
+                            {
+                                cameraAnchorStart = Math.Min(21.0f,
+                                    1.0f + (float)Math.Floor((allNotes[i].HandFret - 1.0f) / 4.0f) * 4.0f);
+                                break;
+                            }
+                        }
+                        if (cameraAnchorStart > 21.0f)
+                            cameraAnchorStart = anchorEvents[0].Start;
+                    }
+
+                    float activeAnchorStart = cameraAnchorStart;
+                    float activeAnchorEnd = activeAnchorStart + 4.0f;
+
+                    float nextAnchorStart = float.MaxValue;
+                    float nextAnchorEnd = float.MinValue;
+                    float nextAnchorTime = float.MaxValue;
+
+                    // Ignore brief one-off positions for lateral camera moves.
+                    // They remain covered by the near-note framing above.
+                    for (int i = 0; i < anchorEvents.Count; i++)
+                    {
+                        var candidate = anchorEvents[i];
+                        if (Math.Abs(candidate.Start - activeAnchorStart) <= 0.5f)
+                            continue;
+
+                        int sustainedEvents = 0;
+                        for (int j = i; j < anchorEvents.Count; j++)
+                        {
+                            var future = anchorEvents[j];
+                            if (future.Time > candidate.Time + 1.5f)
+                                break;
+                            if (Math.Abs(future.Start - candidate.Start) <= 0.5f)
+                                sustainedEvents++;
+                        }
+
+                        if (sustainedEvents >= 4)
+                        {
+                            nextAnchorStart = candidate.Start;
+                            nextAnchorEnd = candidate.End;
+                            nextAnchorTime = Math.Max(0.0f, candidate.Time - currentTime);
+                            break;
+                        }
                     }
 
                     if (noteMin <= noteMax)
                     {
-                        lookMin = Math.Min(lookMin, noteMin);
-                        lookMax = Math.Max(lookMax, noteMax);
-
-                        float noteCenter = (noteMin + noteMax) * 0.5f;
-                        weightedFretSum += noteCenter * weight;
-                        weightSum += weight;
+                        // Frame the notes that are actually approaching. Keep a
+                        // stale anchor from forcing a wide shot across an empty
+                        // gap between sections.
+                        camMinFret = noteMin;
+                        camMaxFret = noteMax;
                     }
-                    else if (note.HandFret > 0)
+                    else
                     {
-                        fallbackMin = Math.Min(fallbackMin, note.HandFret);
-                        fallbackMax = Math.Max(fallbackMax, note.HandFret + 3);
+                        camMinFret = activeAnchorStart;
+                        camMaxFret = activeAnchorEnd;
                     }
-                }
 
-                if (lookMin <= lookMax)
-                {
-                    camMinFret = lookMin;
-                    camMaxFret = lookMax;
-                }
-                else if (fallbackMin <= fallbackMax)
-                {
-                    camMinFret = fallbackMin;
-                    camMaxFret = fallbackMax;
-                }
+                    // Smoothly anticipate the next anchor zone as the shift approaches
+                    if (nextAnchorStart <= nextAnchorEnd && nextAnchorTime <= 3.0f)
+                    {
+                        float t = Math.Clamp((3.0f - nextAnchorTime) / 2.0f, 0.0f, 1.0f);
+                        float blend = t * t * (3.0f - (2.0f * t));
+                        float targetMin = Math.Min(camMinFret, nextAnchorStart);
+                        float targetMax = Math.Max(camMaxFret, nextAnchorEnd);
 
-                if (weightSum > 0.0001f)
+                        // Shift smoothly toward the upcoming anchor once it's close
+                        if (nextAnchorTime < 1.0f)
+                        {
+                            targetMin = nextAnchorStart;
+                            targetMax = nextAnchorEnd;
+                            cameraAnchorStart = nextAnchorStart;
+                        }
+
+                        camMinFret += (targetMin - camMinFret) * blend;
+                        camMaxFret += (targetMax - camMaxFret) * blend;
+                    }
+
+                    anticipatedFocusFret = (camMinFret + camMaxFret) * 0.5f;
+                }
+                else if (noteMin <= noteMax)
                 {
-                    anticipatedFocusFret = weightedFretSum / weightSum;
+                    camMinFret = noteMin;
+                    camMaxFret = noteMax;
+                    anticipatedFocusFret = (noteMin + noteMax) * 0.5f;
                 }
             }
 
