@@ -9,6 +9,22 @@ using UILayout;
 
 namespace ChartPlayer
 {
+    public enum ELoopNoteOutcome : byte { None = 0, Hit = 1, Unplayed = 2, WrongPitch = 3, Late = 4 }
+
+    public struct LoopNoteCue { public ELoopNoteOutcome LastOutcome; public int ConsecutiveMisses; }
+
+    public sealed class LoopPassSnapshot
+    {
+        public int DetectedNotes;
+        public int TotalNotes;
+        public float AccuracyPercent;
+        public float? PreviousAccuracyPercent;
+        public int UnplayedCount;
+        public int WrongPitchCount;
+        public int LateCount;
+        public List<(float TimeOffset, string Label)> WorstMoments = new List<(float, string)>();
+    }
+
     public interface IMidiHandler
     {
         void HandleNoteOn(int channel, int noteNumber, float velocity, int sampleOffset);
@@ -60,6 +76,12 @@ namespace ChartPlayer
 
             scoreStartSecs = 0;
         }
+
+        public virtual bool LoopScoringEnabled { get; set; } = true;
+
+        public virtual LoopPassSnapshot CaptureLoopPassSnapshot(float loopStart, float loopEnd, float? previousAccuracy) => null;
+
+        public virtual void ClearLoopCueHistory() { }
 
         public virtual void ResetScore(float scoreStartSecs)
         {

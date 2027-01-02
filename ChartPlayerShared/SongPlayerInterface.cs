@@ -16,13 +16,17 @@ namespace ChartPlayer
     {
         public static SongPlayerInterface Instance { get; private set; }
 
-        public const float LoopLeadInSeconds = 0.5f;
-        public const float LoopEndPauseSeconds = 0.2f;
+        public enum ELoopState { Inactive, PlayingLoop, LoopRecap, LoopPreRoll }
+
+        public ELoopState loopState = ELoopState.Inactive;
+        public long recapStartTimestamp = 0;
+        public bool recapPaused = false;
+        public long recapPausedElapsedTicks = 0;
+        public LoopPassSnapshot activeRecapSnapshot = null;
+        public float? lastLoopPassAccuracy = null;
 
         public float LoopMarkerStartSecond { get; set; } = -1;
         public float LoopMarkerEndSecond { get; set; } = -1;
-
-        long loopPauseUntilTimestamp = 0;
 
         SongListDisplay songList = new SongListDisplay();
         SongIndex songIndex;
@@ -868,9 +872,11 @@ namespace ChartPlayer
 
         public void ClearLoopMarkers()
         {
+            CancelLoopRecap();
+            lastLoopPassAccuracy = null;
+            (ChartPlayerGame.Instance.Scene3D as ChartScene3D)?.ClearLoopCueHistory();
             LoopMarkerStartSecond = -1;
             LoopMarkerEndSecond = -1;
-            loopPauseUntilTimestamp = 0;
         }
 
         public void SetLoopMarkerHover(bool isHovering)
@@ -882,7 +888,8 @@ namespace ChartPlayer
 
         public float GetLoopLeadInStart()
         {
-            return Math.Max(0.0f, LoopMarkerStartSecond - LoopLeadInSeconds);
+            float leadIn = ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings.LoopLeadInSeconds;
+            return Math.Max(0.0f, LoopMarkerStartSecond - leadIn);
         }
 
 #if WINDOWS
@@ -905,8 +912,22 @@ namespace ChartPlayer
                 TogglePaused();
             }
 
+            if (inputManager.WasPressed("HoldLoopRecap") && loopState == ELoopState.LoopRecap)
+            {
+                recapPaused = !recapPaused;
+                if (recapPaused)
+                    recapPausedElapsedTicks = System.Diagnostics.Stopwatch.GetTimestamp() - recapStartTimestamp;
+            }
+
             if (inputManager.WasClicked("Exit", this))
             {
+                if (loopState == ELoopState.LoopRecap)
+                {
+                    CancelLoopRecap();
+                    HideRecapOverlay();
+                    EnterLoopPreRoll();
+                    return;
+                }
                 ShowExitMenu();
             }
 
@@ -955,7 +976,9 @@ namespace ChartPlayer
 
         public void ToggleLoopStart(float second)
         {
-            loopPauseUntilTimestamp = 0;
+            CancelLoopRecap();
+            lastLoopPassAccuracy = null;
+            (ChartPlayerGame.Instance.Scene3D as ChartScene3D)?.ClearLoopCueHistory();
             if (LoopMarkerStartSecond == -1)
             {
                 if ((LoopMarkerEndSecond == -1) || (LoopMarkerEndSecond > second))
@@ -971,6 +994,9 @@ namespace ChartPlayer
 
         public void ToggleLoopEnd(float second)
         {
+            CancelLoopRecap();
+            lastLoopPassAccuracy = null;
+            (ChartPlayerGame.Instance.Scene3D as ChartScene3D)?.ClearLoopCueHistory();
             if (LoopMarkerEndSecond == -1)
             {
                 if ((LoopMarkerStartSecond == -1) || (LoopMarkerStartSecond < second))
@@ -1084,7 +1110,11 @@ namespace ChartPlayer
 
         public void TogglePaused()
         {
-            loopPauseUntilTimestamp = 0;
+            if (loopState == ELoopState.LoopRecap)
+            {
+                EnterLoopPreRoll();
+                return;
+            }
             if (songPlayer != null)
             {
                 if (songPlayer.Paused && LoopMarkerStartSecond >= 0 && LoopMarkerEndSecond > LoopMarkerStartSecond)
@@ -1339,37 +1369,107 @@ namespace ChartPlayer
 
         public void CheckLoopMarkers()
         {
-            if (LoopMarkerStartSecond == -1 || LoopMarkerEndSecond == -1 || LoopMarkerEndSecond <= LoopMarkerStartSecond)
+            ChartScene3D chartScene = (ChartPlayerGame.Instance.Scene3D as ChartScene3D);
+
+            if (LoopMarkerStartSecond < 0 || LoopMarkerEndSecond <= LoopMarkerStartSecond)
             {
-                loopPauseUntilTimestamp = 0;
+                loopState = ELoopState.Inactive;
+                HideRecapOverlay();
+                if (chartScene != null) chartScene.LoopScoringEnabled = true;
                 return;
             }
 
-            if (loopPauseUntilTimestamp > 0)
+            if (loopState == ELoopState.Inactive)
             {
-                if (System.Diagnostics.Stopwatch.GetTimestamp() >= loopPauseUntilTimestamp)
-                {
-                    loopPauseUntilTimestamp = 0;
-                    SeekTime(GetLoopLeadInStart());
-
-                    if (songPlayer.Paused)
-                    {
-                        songPlayer.Paused = false;
-                        pauseButton.SetPressed(false);
-                    }
-                }
-
-                return;
+                loopState = (songPlayer.CurrentSecond < LoopMarkerStartSecond) ? ELoopState.LoopPreRoll : ELoopState.PlayingLoop;
             }
 
-            if (!songPlayer.Paused && songPlayer.CurrentSecond >= LoopMarkerEndSecond)
+            if (loopState == ELoopState.PlayingLoop && !songPlayer.Paused && songPlayer.CurrentSecond >= LoopMarkerEndSecond)
             {
                 songPlayer.Paused = true;
                 pauseButton.SetPressed(true);
-                loopPauseUntilTimestamp = System.Diagnostics.Stopwatch.GetTimestamp() +
-                    (long)(LoopEndPauseSeconds * System.Diagnostics.Stopwatch.Frequency);
+
+                activeRecapSnapshot = chartScene?.CaptureLoopPassSnapshot(LoopMarkerStartSecond, LoopMarkerEndSecond, lastLoopPassAccuracy);
+                if (activeRecapSnapshot != null)
+                    lastLoopPassAccuracy = activeRecapSnapshot.AccuracyPercent;
+
+                var settings = ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings;
+                if (settings.LoopEndRecapSeconds <= 0f)
+                {
+                    EnterLoopPreRoll();
+                }
+                else
+                {
+                    loopState = ELoopState.LoopRecap;
+                    recapPaused = false;
+                    recapPausedElapsedTicks = 0;
+                    recapStartTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+                    ShowRecapOverlay();
+                }
+            }
+            else if (loopState == ELoopState.LoopRecap)
+            {
+                var settings = ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings;
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                long elapsedTicks = now - recapStartTimestamp;
+                if (recapPaused)
+                {
+                    // freeze: adjust start timestamp so elapsed stays constant
+                    recapStartTimestamp = now - recapPausedElapsedTicks;
+                    elapsedTicks = recapPausedElapsedTicks;
+                }
+                else
+                {
+                    recapPausedElapsedTicks = elapsedTicks;
+                }
+
+                float elapsed = (float)elapsedTicks / System.Diagnostics.Stopwatch.Frequency;
+                UpdateRecapOverlayProgress(1f - (elapsed / Math.Max(settings.LoopEndRecapSeconds, 0.001f)));
+
+                if (elapsed >= settings.LoopEndRecapSeconds)
+                {
+                    HideRecapOverlay();
+                    EnterLoopPreRoll();
+                }
+            }
+            else if (loopState == ELoopState.LoopPreRoll)
+            {
+                if (songPlayer.CurrentSecond >= LoopMarkerStartSecond)
+                {
+                    loopState = ELoopState.PlayingLoop;
+                    if (chartScene != null) chartScene.LoopScoringEnabled = true;
+                }
             }
         }
+
+        public void EnterLoopPreRoll()
+        {
+            HideRecapOverlay();
+            loopState = ELoopState.LoopPreRoll;
+            ChartScene3D chartScene = (ChartPlayerGame.Instance.Scene3D as ChartScene3D);
+            var settings = ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings;
+            if (chartScene != null)
+                chartScene.LoopScoringEnabled = (LoopMarkerStartSecond <= GetLoopLeadInStart());
+            SeekTime(GetLoopLeadInStart());
+            if (songPlayer.Paused)
+            {
+                songPlayer.Paused = false;
+                pauseButton.SetPressed(false);
+            }
+        }
+
+        public void CancelLoopRecap()
+        {
+            if (loopState == ELoopState.LoopRecap)
+            {
+                HideRecapOverlay();
+                loopState = ELoopState.Inactive;
+            }
+        }
+
+        void ShowRecapOverlay() { }
+        void HideRecapOverlay() { }
+        void UpdateRecapOverlayProgress(float progress) { }
 
         
         List<int> lastStringOffsets;

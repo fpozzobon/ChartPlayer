@@ -48,6 +48,9 @@ namespace ChartPlayer
         public float InterfaceSize { get; set; } = 1.0f;
         public string DrumMidiMapName { get; set; } = null;
 
+        public float LoopEndRecapSeconds { get; set; } = 2.5f;
+        public float LoopLeadInSeconds { get; set; } = 1.5f;
+
         // Re-tuning by shifting the guitar, not the song: a MIDI CC sent when a song loads tells a pitch shifter after
         // the guitar (such as Stompbox's PitchShift) the song's tuning in whole semitones
         public bool TuningShiftByMidi { get; set; } = false;
@@ -173,6 +176,8 @@ namespace ChartPlayer
             vStack.Children.Add(CreateTextToggleOption("LeftyMode", newSettings, "Guitar Orientation:", "Left Handed", "Right Handed", highlightOn: false));
             vStack.Children.Add(CreateInterfaceSizeOption(newSettings));
             vStack.Children.Add(CreateTextToggleOption("MutePartStems", newSettings, "Mute current part stems: ", "Yes", "No"));
+            vStack.Children.Add(CreateFloatOption("LoopEndRecapSeconds", newSettings, "Loop Recap Seconds:", 0, 5, 1));
+            vStack.Children.Add(CreateFloatOption("LoopLeadInSeconds", newSettings, "Loop Lead-In Seconds:", 0, 5, 1));
 
             // Running as an app of its own (not in a DAW): the audio device is ours to choose
             if (ChartPlayerGame.Instance.Plugin.Host is IStandaloneHost standaloneHost)

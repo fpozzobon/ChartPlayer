@@ -59,6 +59,7 @@ namespace ChartPlayer
             InputManager.AddMapping("ToggleFullscreen", new KeyMapping(InputKey.F11));
 
             InputManager.AddMapping("PauseGame", new KeyMapping(InputKey.Space));
+            InputManager.AddMapping("HoldLoopRecap", new KeyMapping(InputKey.H));
 
             RootUIElement = new SongPlayerInterface();
         }

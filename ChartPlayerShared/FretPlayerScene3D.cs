@@ -66,6 +66,8 @@ namespace ChartPlayer
         Thread noteDetectThread;
 
         sbyte[] notesDetected;
+        ELoopNoteOutcome[] currentPassOutcomes;
+        LoopNoteCue[] loopNoteCues;
 
         Dictionary<float, float> noteHitTimingError = new Dictionary<float, float>();
 
@@ -189,6 +191,8 @@ namespace ChartPlayer
             noteDetectThread.Start();
 
             notesDetected = new sbyte[player.SongInstrumentNotes.Notes.Count];
+            currentPassOutcomes = new ELoopNoteOutcome[player.SongInstrumentNotes.Notes.Count];
+            loopNoteCues = new LoopNoteCue[player.SongInstrumentNotes.Notes.Count];
 
             // Sort notes by time and then by string
             player.SongInstrumentNotes.Notes = player.SongInstrumentNotes.Notes.OrderBy(n => n.TimeOffset).ThenByDescending(n => GetStringOffset(n.String)).ToList();
@@ -336,11 +340,92 @@ namespace ChartPlayer
         public override void ResetScore(float scoreStartSecs)
         {
             Array.Clear(notesDetected);
+            if (currentPassOutcomes != null)
+                Array.Clear(currentPassOutcomes);
             currentStreak = 0;
             noteHitTimingError.Clear();
             EffectStack.Reset();
 
             base.ResetScore(scoreStartSecs);
+        }
+
+        public override LoopPassSnapshot CaptureLoopPassSnapshot(float loopStart, float loopEnd, float? previousAccuracy)
+        {
+            if (player == null || player.SongInstrumentNotes == null)
+                return null;
+
+            var notes = player.SongInstrumentNotes.Notes;
+            int detected = 0;
+            int total = 0;
+            int unplayed = 0, wrongPitch = 0, late = 0;
+            var worst = new List<(float TimeOffset, string Label)>();
+
+            for (int i = 0; i < notes.Count; i++)
+            {
+                var note = notes[i];
+                if (note.TimeOffset < loopStart || note.TimeOffset >= loopEnd)
+                    continue;
+
+                ELoopNoteOutcome outcome = currentPassOutcomes != null && i < currentPassOutcomes.Length ? currentPassOutcomes[i] : ELoopNoteOutcome.None;
+                if (outcome == ELoopNoteOutcome.None)
+                {
+                    if (notesDetected != null && i < notesDetected.Length && notesDetected[i] == 1)
+                        outcome = ELoopNoteOutcome.Hit;
+                    else if (notesDetected != null && i < notesDetected.Length && notesDetected[i] == -1)
+                        outcome = ELoopNoteOutcome.Unplayed;
+                }
+
+                total++;
+                bool isHit = (outcome == ELoopNoteOutcome.Hit);
+                if (isHit)
+                    detected++;
+                else
+                {
+                    if (outcome == ELoopNoteOutcome.Unplayed) unplayed++;
+                    else if (outcome == ELoopNoteOutcome.WrongPitch) wrongPitch++;
+                    else if (outcome == ELoopNoteOutcome.Late) late++;
+                    else unplayed++;
+
+                    if (worst.Count < 3)
+                        worst.Add((note.TimeOffset, outcome.ToString()));
+                }
+
+                if (loopNoteCues != null && i < loopNoteCues.Length)
+                {
+                    if (isHit)
+                    {
+                        loopNoteCues[i].LastOutcome = ELoopNoteOutcome.Hit;
+                        loopNoteCues[i].ConsecutiveMisses = 0;
+                    }
+                    else
+                    {
+                        loopNoteCues[i].LastOutcome = outcome == ELoopNoteOutcome.None ? ELoopNoteOutcome.Unplayed : outcome;
+                        loopNoteCues[i].ConsecutiveMisses++;
+                    }
+                }
+            }
+
+            float accuracy = (total > 0) ? (detected * 100f / total) : 100f;
+
+            var snapshot = new LoopPassSnapshot
+            {
+                DetectedNotes = detected,
+                TotalNotes = total,
+                AccuracyPercent = accuracy,
+                PreviousAccuracyPercent = previousAccuracy,
+                UnplayedCount = unplayed,
+                WrongPitchCount = wrongPitch,
+                LateCount = late,
+                WorstMoments = worst
+            };
+
+            return snapshot;
+        }
+
+        public override void ClearLoopCueHistory()
+        {
+            if (loopNoteCues != null)
+                Array.Clear(loopNoteCues);
         }
 
         public override void Draw()
@@ -930,24 +1015,33 @@ namespace ChartPlayer
 
                             if (DisplayNotes)
                             {
-                                DrawNote(note);
+                                DrawNote(note, pos);
                             }
 
                             // Check to see if we should mark as detected
                             if (isDetected && (notesDetected[pos] != 1))
                             {
+                                bool wasUnscored = (notesDetected[pos] == 0);
                                 float timingError = currentTime - note.TimeOffset;
                                 noteHitTimingError[note.TimeOffset] = timingError;
-                                if (notesDetected[pos] == 0)
-                                    NumNotesTotal++;
-
-                                NumNotesDetected++;
-                                currentStreak++;
 
                                 notesDetected[pos] = 1;
 
-                                float accuracy01 = Math.Clamp(1.0f - (Math.Abs(timingError) / 0.15f), 0.2f, 1.0f);
-                                NotifyNoteHitEffects(note, accuracy01);
+                                if (LoopScoringEnabled)
+                                {
+                                    if (wasUnscored)
+                                        NumNotesTotal++;
+
+                                    NumNotesDetected++;
+                                    currentStreak++;
+
+                                    ELoopNoteOutcome outcome = (timingError > TimingOnTime) ? ELoopNoteOutcome.Late : ELoopNoteOutcome.Hit;
+                                    if (pos >= 0 && pos < currentPassOutcomes.Length)
+                                        currentPassOutcomes[pos] = outcome;
+
+                                    float accuracy01 = Math.Clamp(1.0f - (Math.Abs(timingError) / 0.15f), 0.2f, 1.0f);
+                                    NotifyNoteHitEffects(note, accuracy01);
+                                }
                             }
                         }
 
@@ -964,10 +1058,17 @@ namespace ChartPlayer
 
                             notesDetected[pos] = -1;
 
-                            NumNotesTotal++;
-                            currentStreak = 0;
+                            if (LoopScoringEnabled)
+                            {
+                                NumNotesTotal++;
+                                currentStreak = 0;
 
-                            EffectStack.NotifyNoteMiss(new NoteMissEvent(missedNote.String, missedNote.Fret, missedNote.HandFret));
+                                ELoopNoteOutcome outcome = (NoteDetector != null && NoteDetector.CurrentPitch > 0) ? ELoopNoteOutcome.WrongPitch : ELoopNoteOutcome.Unplayed;
+                                if (pos >= 0 && pos < currentPassOutcomes.Length)
+                                    currentPassOutcomes[pos] = outcome;
+
+                                EffectStack.NotifyNoteMiss(new NoteMissEvent(missedNote.String, missedNote.Fret, missedNote.HandFret));
+                            }
                         }
                     }
 
@@ -1250,7 +1351,7 @@ namespace ChartPlayer
             );
         }
 
-        void DrawNote(SongNote note)
+        void DrawNote(SongNote note, int noteIndex = -1)
         {
             if (note.Techniques.HasFlag(ESongNoteTechnique.Chord))
             {
@@ -1264,7 +1365,7 @@ namespace ChartPlayer
 
                 if (note.TimeOffset > currentTime)
                 {
-                    DrawChordOutline(note);
+                    DrawChordOutline(note, noteIndex);
                 }
             }
             else
@@ -1278,7 +1379,7 @@ namespace ChartPlayer
                             DrawVerticalText(numberStrings[note.Fret], note.Fret - 0.5f, 0, note.TimeOffset, UIColor.White, 0.12f);
                     }
                 }
-                DrawSingleNote(note);
+                DrawSingleNote(note, noteIndex: noteIndex);
             }
 
             if (note.FingerID != -1)
@@ -1296,8 +1397,45 @@ namespace ChartPlayer
 
                         DrawChordNotes(note, fingerChord, drawCurrent: false, isGhost: true);
 
-                        DrawChordOutline(note);
+                        DrawChordOutline(note, noteIndex);
                     }
+                }
+            }
+
+            // Persistent next-pass cue for previously missed notes
+            if (DisplayNotes && noteIndex >= 0 && noteIndex < loopNoteCues.Length && loopNoteCues[noteIndex].ConsecutiveMisses >= 1)
+            {
+                var cue = loopNoteCues[noteIndex];
+                float cueDrawFret = (note.Fret == 0) ? (note.HandFret + 1.5f) : (float)note.Fret;
+                float cueNoteHeadHeight = GetNoteHeadHeight(note);
+                float cueTime = Math.Max(note.TimeOffset, currentTime);
+
+                UIColor badgeColor;
+                string glyph;
+                if (cue.LastOutcome == ELoopNoteOutcome.Late)
+                {
+                    badgeColor = UIColor.Yellow;
+                    glyph = ">";
+                }
+                else if (cue.LastOutcome == ELoopNoteOutcome.WrongPitch)
+                {
+                    badgeColor = new UIColor(1.0f, 0.35f, 0.7f, 1.0f);
+                    glyph = "!";
+                }
+                else
+                {
+                    badgeColor = new UIColor(1.0f, 0.75f, 0.2f, 1.0f);
+                    glyph = "!";
+                }
+
+                DrawVerticalText(glyph, cueDrawFret - 0.5f, cueNoteHeadHeight + 2.2f, cueTime, badgeColor, 0.085f);
+
+                if (cue.ConsecutiveMisses >= 2)
+                {
+                    float pulse = 0.5f + 0.5f * (float)Math.Sin(currentTime * 6.0f);
+                    UIColor haloColor = badgeColor;
+                    haloColor.A = (byte)(80 + 60 * pulse);
+                    DrawVerticalImage(Layout.Current.GetImage("GuitarDetected"), (int)(cueDrawFret - 1), (int)(cueDrawFret + 1), cueTime, cueNoteHeadHeight, haloColor, 0.06f);
                 }
             }
         }
@@ -1342,7 +1480,7 @@ namespace ChartPlayer
             }
         }
 
-        void DrawChordOutline(SongNote note)
+        void DrawChordOutline(SongNote note, int noteIndex = -1)
         {
             int chordID = note.ChordID;
 
@@ -1359,6 +1497,12 @@ namespace ChartPlayer
             if (note.Techniques.HasFlag(ESongNoteTechnique.Accent))
             {
                 color.A = 255;
+            }
+
+            if (noteIndex >= 0 && noteIndex < loopNoteCues.Length && loopNoteCues[noteIndex].ConsecutiveMisses >= 1)
+            {
+                color = new UIColor(1.0f, 0.35f, 0.7f, 1.0f);
+                color.A = 128;
             }
 
             if (nonRepeatChords.ContainsKey(note.TimeOffset) || (timeOffset == currentTime))
@@ -1403,12 +1547,12 @@ namespace ChartPlayer
             }
         }
 
-        void DrawSingleNote(SongNote note)
+        void DrawSingleNote(SongNote note, int noteIndex = -1)
         {
-            DrawSingleNote(note, drawCurrent: false, isGhost: false);
+            DrawSingleNote(note, drawCurrent: false, isGhost: false, noteIndex: noteIndex);
         }
 
-        void DrawSingleNote(SongNote note, bool drawCurrent, bool isGhost)
+        void DrawSingleNote(SongNote note, bool drawCurrent, bool isGhost, int noteIndex = -1)
         {
             bool isCurrent = (note.TimeOffset <= currentTime);
 
