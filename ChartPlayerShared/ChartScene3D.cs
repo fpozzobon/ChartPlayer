@@ -22,7 +22,6 @@ namespace ChartPlayer
         public int UnplayedCount;
         public int WrongPitchCount;
         public int LateCount;
-        public List<(float TimeOffset, string Label)> WorstMoments = new List<(float, string)>();
     }
 
     public interface IMidiHandler
@@ -79,6 +78,14 @@ namespace ChartPlayer
 
         public virtual bool LoopScoringEnabled { get; set; } = true;
 
+        public virtual float ActiveLoopStartSecond { get; set; } = -1f;
+        public virtual float ActiveLoopEndSecond { get; set; } = -1f;
+        public int LoopPassNotesDetected { get; protected set; } = 0;
+        public int LoopPassNotesTotal { get; protected set; } = 0;
+
+        public bool HasActiveLoopWindow => ActiveLoopStartSecond >= 0f && ActiveLoopEndSecond > ActiveLoopStartSecond;
+        public bool IsInsideActiveLoop(float timeOffset) => HasActiveLoopWindow && timeOffset >= ActiveLoopStartSecond && timeOffset < ActiveLoopEndSecond;
+
         public virtual LoopPassSnapshot CaptureLoopPassSnapshot(float loopStart, float loopEnd, float? previousAccuracy) => null;
 
         public virtual void ClearLoopCueHistory() { }
@@ -89,6 +96,9 @@ namespace ChartPlayer
 
             NumNotesDetected = 0;
             NumNotesTotal = 0;
+
+            LoopPassNotesDetected = 0;
+            LoopPassNotesTotal = 0;
         }
 
         public int GetStartNote<T>(float timeOffset, float minLength, int startNotePosition, IList<T> notes) where T : ISongEvent

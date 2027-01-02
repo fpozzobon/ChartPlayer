@@ -67,6 +67,15 @@ namespace ChartPlayer
         int lastTotalNotes = -1;
         int lastDetectedNotes = -1;
 
+        const float RecapBarWidth = 320f;
+        Frame recapOverlay;
+        TextBlock recapScoreText;
+        TextBlock recapDeltaText;
+        TextBlock recapBreakdownText;
+        UIElement recapProgressFill;
+        TextButton recapHoldButton;
+        bool lastScoreWasLoopWindow = false;
+
         bool endMenuShown = false;
         EndSongDialog endMenu;
 
@@ -195,6 +204,61 @@ namespace ChartPlayer
                 Padding = 5
             };
             Children.Add(bottomVstack);
+
+            recapOverlay = new Frame
+            {
+                HorizontalAlignment = EHorizontalAlignment.Center,
+                VerticalAlignment = EVerticalAlignment.Center,
+                Visible = false,
+                AbsorbAllInput = true,
+                ContentPadding = new LayoutPadding(20)
+            };
+            Children.Add(recapOverlay);
+
+            VerticalStack recapContent = new VerticalStack
+            {
+                ChildSpacing = 10,
+                BackgroundColor = UIColor.Black.MultiplyAlpha(0.85f),
+                Padding = new LayoutPadding(16)
+            };
+            recapContent.Children.Add(new TextBlock("Loop Pass Recap") { HorizontalAlignment = EHorizontalAlignment.Center });
+            recapScoreText = new TextBlock() { HorizontalAlignment = EHorizontalAlignment.Center };
+            recapContent.Children.Add(recapScoreText);
+            recapDeltaText = new TextBlock() { HorizontalAlignment = EHorizontalAlignment.Center, Visible = false };
+            recapContent.Children.Add(recapDeltaText);
+            recapBreakdownText = new TextBlock() { HorizontalAlignment = EHorizontalAlignment.Center };
+            recapContent.Children.Add(recapBreakdownText);
+
+            Dock recapTrack = new Dock
+            {
+                DesiredWidth = RecapBarWidth,
+                DesiredHeight = 8,
+                BackgroundColor = UIColor.White.MultiplyAlpha(0.2f),
+                HorizontalAlignment = EHorizontalAlignment.Center
+            };
+            recapProgressFill = new UIElement
+            {
+                DesiredWidth = RecapBarWidth,
+                DesiredHeight = 8,
+                HorizontalAlignment = EHorizontalAlignment.Left,
+                VerticalAlignment = EVerticalAlignment.Stretch,
+                BackgroundColor = UIColor.Orange
+            };
+            recapTrack.Children.Add(recapProgressFill);
+            recapContent.Children.Add(recapTrack);
+
+            HorizontalStack recapButtons = new HorizontalStack
+            {
+                ChildSpacing = 8,
+                HorizontalAlignment = EHorizontalAlignment.Center
+            };
+            recapButtons.Children.Add(new TextButton("Skip (Space)") { ClickAction = EnterLoopPreRoll });
+            recapHoldButton = new TextButton("Hold (H)") { ClickAction = ToggleRecapHold };
+            recapButtons.Children.Add(recapHoldButton);
+            recapButtons.Children.Add(new TextButton("Exit (Esc)") { ClickAction = ExitLoopFromRecap });
+            recapContent.Children.Add(recapButtons);
+
+            recapOverlay.Content = recapContent;
 
             Dock tunerInfoDock = new Dock()
             {
@@ -533,6 +597,7 @@ namespace ChartPlayer
 
         void PlayTimeChanged(float newPlayPercent)
         {
+            CancelLoopRecap();
             if (songPlayer != null)
             {
                 SeekTime(songPlayer.SongLengthSeconds * newPlayPercent);
@@ -912,20 +977,16 @@ namespace ChartPlayer
                 TogglePaused();
             }
 
-            if (inputManager.WasPressed("HoldLoopRecap") && loopState == ELoopState.LoopRecap)
+            if (inputManager.WasPressed("HoldLoopRecap"))
             {
-                recapPaused = !recapPaused;
-                if (recapPaused)
-                    recapPausedElapsedTicks = System.Diagnostics.Stopwatch.GetTimestamp() - recapStartTimestamp;
+                ToggleRecapHold();
             }
 
             if (inputManager.WasClicked("Exit", this))
             {
                 if (loopState == ELoopState.LoopRecap)
                 {
-                    CancelLoopRecap();
-                    HideRecapOverlay();
-                    EnterLoopPreRoll();
+                    ExitLoopFromRecap();
                     return;
                 }
                 ShowExitMenu();
@@ -1039,6 +1100,7 @@ namespace ChartPlayer
                             }
                             break;
                         case ETouchState.Moved:
+                            CancelLoopRecap();
                             float delta = (touch.Position.X - TouchCaptureStartPosition.X) + (touch.Position.Y - TouchCaptureStartPosition.Y);
 
                             songPlayer.SeekTime(startDragSecs + (delta / 100));
@@ -1375,8 +1437,19 @@ namespace ChartPlayer
             {
                 loopState = ELoopState.Inactive;
                 HideRecapOverlay();
-                if (chartScene != null) chartScene.LoopScoringEnabled = true;
+                if (chartScene != null)
+                {
+                    chartScene.LoopScoringEnabled = true;
+                    chartScene.ActiveLoopStartSecond = -1f;
+                    chartScene.ActiveLoopEndSecond = -1f;
+                }
                 return;
+            }
+
+            if (chartScene != null)
+            {
+                chartScene.ActiveLoopStartSecond = LoopMarkerStartSecond;
+                chartScene.ActiveLoopEndSecond = LoopMarkerEndSecond;
             }
 
             if (loopState == ELoopState.Inactive)
@@ -1467,9 +1540,68 @@ namespace ChartPlayer
             }
         }
 
-        void ShowRecapOverlay() { }
-        void HideRecapOverlay() { }
-        void UpdateRecapOverlayProgress(float progress) { }
+        void ShowRecapOverlay()
+        {
+            if (recapOverlay == null || activeRecapSnapshot == null)
+                return;
+
+            recapScoreText.Text = $"{activeRecapSnapshot.DetectedNotes} / {activeRecapSnapshot.TotalNotes} ({activeRecapSnapshot.AccuracyPercent:0.0}%)";
+
+            if (activeRecapSnapshot.PreviousAccuracyPercent is float prev)
+            {
+                float delta = activeRecapSnapshot.AccuracyPercent - prev;
+                recapDeltaText.Text = $"{(delta >= 0f ? "+" : "")}{delta:0.0}%";
+                recapDeltaText.TextColor = delta >= 0f ? new UIColor(0.2f, 0.9f, 0.3f) : UIColor.Orange;
+                recapDeltaText.Visible = true;
+            }
+            else
+            {
+                recapDeltaText.Visible = false;
+            }
+
+            recapBreakdownText.Text = $"Unplayed: {activeRecapSnapshot.UnplayedCount}   Wrong Pitch: {activeRecapSnapshot.WrongPitchCount}   Late: {activeRecapSnapshot.LateCount}";
+
+
+            recapHoldButton.Text = "Hold (H)";
+            UpdateRecapOverlayProgress(1f);
+            recapOverlay.Visible = true;
+            ChartPlayerGame.Instance.Plugin.IsMouseVisible = true;
+            UpdateContentLayout();
+        }
+
+        void HideRecapOverlay()
+        {
+            if (recapOverlay != null)
+                recapOverlay.Visible = false;
+        }
+
+        void UpdateRecapOverlayProgress(float progress)
+        {
+            if (recapProgressFill != null)
+                recapProgressFill.DesiredWidth = RecapBarWidth * Math.Clamp(progress, 0f, 1f);
+            recapOverlay?.UpdateContentLayout();
+        }
+
+        void ToggleRecapHold()
+        {
+            if (loopState != ELoopState.LoopRecap)
+                return;
+            recapPaused = !recapPaused;
+            if (recapPaused)
+                recapPausedElapsedTicks = System.Diagnostics.Stopwatch.GetTimestamp() - recapStartTimestamp;
+            recapHoldButton.Text = recapPaused ? "Resume (H)" : "Hold (H)";
+            UpdateContentLayout();
+        }
+
+        void ExitLoopFromRecap()
+        {
+            ClearLoopMarkers();
+            if (songPlayer != null && songPlayer.Paused)
+            {
+                songPlayer.Paused = false;
+                pauseButton.SetPressed(false);
+            }
+        }
 
         
         List<int> lastStringOffsets;
@@ -1615,11 +1747,13 @@ namespace ChartPlayer
 
             if (chartScene != null)
             {
-                int totalNotes = chartScene.NumNotesTotal;
-                int detectedNotes = chartScene.NumNotesDetected;
+                bool useLoopWindow = chartScene.HasActiveLoopWindow;
+                int totalNotes = useLoopWindow ? chartScene.LoopPassNotesTotal : chartScene.NumNotesTotal;
+                int detectedNotes = useLoopWindow ? chartScene.LoopPassNotesDetected : chartScene.NumNotesDetected;
 
-                if ((totalNotes != lastTotalNotes) || (detectedNotes != lastDetectedNotes))
+                if (useLoopWindow != lastScoreWasLoopWindow || totalNotes != lastTotalNotes || detectedNotes != lastDetectedNotes)
                 {
+                    lastScoreWasLoopWindow = useLoopWindow;
                     lastTotalNotes = totalNotes;
                     lastDetectedNotes = detectedNotes;
 
@@ -1924,15 +2058,18 @@ public override bool HandleTouch(in Touch touch)
 
             if (wheelDelta != 0)
             {
+                SongPlayerInterface.Instance.CancelLoopRecap();
                 SongPlayerInterface.Instance.SeekTime(songPlayer.CurrentSecond + (0.2f * Math.Sign(wheelDelta)));
             }
 
             if (inputManager.WasClicked("FastForward", this))
             {
+                SongPlayerInterface.Instance.CancelLoopRecap();
                 SongPlayerInterface.Instance.SeekTime(songPlayer.CurrentSecond + 0.2f);
             }
             else if (inputManager.WasClicked("Rewind", this))
             {
+                SongPlayerInterface.Instance.CancelLoopRecap();
                 SongPlayerInterface.Instance.SeekTime(songPlayer.CurrentSecond - 0.2f);
             }
             
