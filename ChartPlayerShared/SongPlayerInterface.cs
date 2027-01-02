@@ -5,6 +5,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Xml.Serialization;
+using System.Threading.Tasks;
 using UILayout;
 using SongFormat;
 using AudioPlugSharp;
@@ -75,6 +76,23 @@ namespace ChartPlayer
         UIElement recapProgressFill;
         TextButton recapHoldButton;
         bool lastScoreWasLoopWindow = false;
+
+        Frame endSongOverlay;
+        TextBlock endSongScoreText;
+        TextBlock endSongNextText;
+        UIElement endSongProgressFill;
+        TextButton endSongHoldButton;
+
+        SongIndexEntry queuedNextSong = null;
+        string queuedNextPartName = null;
+        readonly Random endSongRandom = new Random();
+
+        List<(SongIndexEntry entry, string partName)> cachedSameTuningSongs = null;
+        string cachedTuningKey = null;
+        bool endSongSkipFirstTick = false;
+        long endSongStartTimestamp = 0;
+        bool endSongPaused = false;
+        long endSongPausedElapsedTicks = 0;
 
         bool endMenuShown = false;
         EndSongDialog endMenu;
@@ -259,6 +277,61 @@ namespace ChartPlayer
             recapContent.Children.Add(recapButtons);
 
             recapOverlay.Content = recapContent;
+
+            endSongOverlay = new Frame
+            {
+                HorizontalAlignment = EHorizontalAlignment.Center,
+                VerticalAlignment = EVerticalAlignment.Center,
+                Visible = false,
+                AbsorbAllInput = true,
+                ContentPadding = new LayoutPadding(20)
+            };
+            Children.Add(endSongOverlay);
+
+            VerticalStack endSongContent = new VerticalStack
+            {
+                ChildSpacing = 10,
+                BackgroundColor = UIColor.Black.MultiplyAlpha(0.85f),
+                Padding = new LayoutPadding(16)
+            };
+            endSongContent.Children.Add(new TextBlock("Song Complete") { HorizontalAlignment = EHorizontalAlignment.Center });
+            endSongScoreText = new TextBlock() { HorizontalAlignment = EHorizontalAlignment.Center };
+            endSongContent.Children.Add(endSongScoreText);
+            endSongNextText = new TextBlock() { HorizontalAlignment = EHorizontalAlignment.Center };
+            endSongContent.Children.Add(endSongNextText);
+
+            Dock endSongTrack = new Dock
+            {
+                DesiredWidth = RecapBarWidth,
+                DesiredHeight = 8,
+                BackgroundColor = UIColor.White.MultiplyAlpha(0.2f),
+                HorizontalAlignment = EHorizontalAlignment.Center
+            };
+            endSongProgressFill = new UIElement
+            {
+                DesiredWidth = RecapBarWidth,
+                DesiredHeight = 8,
+                HorizontalAlignment = EHorizontalAlignment.Left,
+                VerticalAlignment = EVerticalAlignment.Stretch,
+                BackgroundColor = UIColor.Orange
+            };
+            endSongTrack.Children.Add(endSongProgressFill);
+            endSongContent.Children.Add(endSongTrack);
+
+            HorizontalStack endSongButtons = new HorizontalStack
+            {
+                ChildSpacing = 8,
+                HorizontalAlignment = EHorizontalAlignment.Center
+            };
+            endSongButtons.Children.Add(new TextButton("Play Next (Space)") { ClickAction = PlayQueuedNextSong });
+            endSongHoldButton = new TextButton("Hold (H)") { ClickAction = ToggleEndSongHold };
+            endSongButtons.Children.Add(endSongHoldButton);
+            endSongButtons.Children.Add(new TextButton("Next Random") { ClickAction = ShuffleNextSong });
+            endSongButtons.Children.Add(new TextButton("Replay") { ClickAction = ReplaySong });
+            endSongButtons.Children.Add(new TextButton("Songs (Esc)") { ClickAction = QuitSong });
+            endSongContent.Children.Add(endSongButtons);
+
+            endSongOverlay.Content = endSongContent;
 
             Dock tunerInfoDock = new Dock()
             {
@@ -818,6 +891,66 @@ namespace ChartPlayer
 
                 songPlayer.SetSong(songPath, songData, part, audioVersion);
 
+                // Cache same-tuning candidates off the render thread.
+                string tuningKey = currentInstrumentType.ToString() + "|" + ((songPlayer.SongInstrumentPart?.Tuning?.StringSemitoneOffsets != null)
+                    ? string.Join(",", songPlayer.SongInstrumentPart.Tuning.StringSemitoneOffsets)
+                    : ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings.SongTuningMode.ToString());
+                cachedTuningKey = tuningKey;
+                List<SongIndexEntry> snapshotSongs = songIndex.Songs.ToList();
+                SongIndexEntry current = song;
+                ESongInstrumentType instType = currentInstrumentType;
+                Task.Run(() =>
+                {
+                    try
+                    {
+                        var list = new List<(SongIndexEntry entry, string partName)>();
+                        foreach (var entry in snapshotSongs)
+                        {
+                            if (entry == current)
+                                continue;
+                            string sp = songIndex.GetSongPath(entry);
+                            SongData sd = null;
+                            try
+                            {
+                                using (Stream songStream = File.OpenRead(Path.Combine(sp, "song.json")))
+                                {
+                                    sd = JsonSerializer.Deserialize<SongData>(songStream, SerializationUtil.CondensedSerializerOptions);
+                                }
+                            }
+                            catch
+                            {
+                                continue;
+                            }
+                            if (sd == null || sd.InstrumentParts == null)
+                                continue;
+                            foreach (var p in sd.InstrumentParts)
+                            {
+                                if (p.InstrumentType != instType)
+                                    continue;
+                                bool match = false;
+                                List<int> activeOffsets = songPlayer?.SongInstrumentPart?.Tuning?.StringSemitoneOffsets;
+                                if (activeOffsets != null)
+                                {
+                                    match = p.Tuning?.StringSemitoneOffsets != null && p.Tuning.StringSemitoneOffsets.SequenceEqual(activeOffsets);
+                                }
+                                else
+                                {
+                                    match = true;
+                                }
+                                if (match)
+                                {
+                                    list.Add((entry, p.InstrumentName));
+                                    break;
+                                }
+                            }
+                        }
+                        cachedSameTuningSongs = list;
+                    }
+                    catch
+                    {
+                    }
+                });
+
                 UpdateTuningShift();
 
                 // Where the previous one was, before the audio thread gets it
@@ -971,6 +1104,26 @@ namespace ChartPlayer
         public override void HandleInput(InputManager inputManager)
         {
             base.HandleInput(inputManager);
+
+            if (endMenuShown)
+            {
+                if (inputManager.WasPressed("PauseGame"))
+                {
+                    if (queuedNextSong != null)
+                        PlayQueuedNextSong();
+                    else
+                        ReplaySong();
+                }
+                if (inputManager.WasPressed("HoldLoopRecap"))
+                {
+                    ToggleEndSongHold();
+                }
+                if (inputManager.WasClicked("Exit", this))
+                {
+                    QuitSong();
+                }
+                return;
+            }
 
             if (inputManager.WasPressed("PauseGame"))
             {
@@ -1172,6 +1325,14 @@ namespace ChartPlayer
 
         public void TogglePaused()
         {
+            if (endMenuShown)
+            {
+                if (queuedNextSong != null)
+                    PlayQueuedNextSong();
+                else
+                    ReplaySong();
+                return;
+            }
             if (loopState == ELoopState.LoopRecap)
             {
                 EnterLoopPreRoll();
@@ -1313,26 +1474,157 @@ namespace ChartPlayer
                 }
             }
 
-            endMenu = new EndSongDialog(detectedNotes, totalNotes, currentSong != null ? currentSong.SongName : null,
-                ReplaySong, QuitSong);
+            float percent = (totalNotes > 0) ? (detectedNotes * 100f / totalNotes) : 0f;
+            endSongScoreText.Text = (totalNotes == 0) ? "0 / 0 (0.0%)" : $"{detectedNotes} / {totalNotes} ({percent:0.0}%)";
+
+            ShuffleNextSong();
+
+            float delay = ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings.LoopEndRecapSeconds;
 
             endMenuShown = true;
 
-            ChartPlayerGame.Instance.Plugin.IsMouseVisible = true;
+            if (delay <= 0f && queuedNextSong != null)
+            {
+                PlayQueuedNextSong();
+                return;
+            }
 
-            Layout.Current.ShowPopup(endMenu);
+            endSongPaused = false;
+            endSongPausedElapsedTicks = 0;
+            endSongHoldButton.Text = "Hold (H)";
+            endSongProgressFill.DesiredWidth = RecapBarWidth;
+            endSongOverlay.Visible = true;
+            ChartPlayerGame.Instance.Plugin.IsMouseVisible = true;
+            UpdateContentLayout();
+            endSongSkipFirstTick = true;
+            endSongStartTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
         }
 
         void HideEndSongMenu()
         {
-            if (endMenu != null)
-            {
-                Layout.Current.ClosePopup(endMenu);
-            }
+            if (endSongOverlay != null)
+                endSongOverlay.Visible = false;
 
             endMenuShown = false;
+            endSongPaused = false;
+            queuedNextSong = null;
+            queuedNextPartName = null;
+        }
 
-            endMenu = null;
+        void PlayQueuedNextSong()
+        {
+            if (queuedNextSong == null)
+                return;
+
+            SongIndexEntry nextSong = queuedNextSong;
+            string nextPart = queuedNextPartName;
+
+            HideEndSongMenu();
+
+            SetSong(nextSong, currentInstrumentType, nextPart, audioName: null);
+        }
+
+        void ToggleEndSongHold()
+        {
+            endSongPaused = !endSongPaused;
+            if (endSongPaused)
+                endSongPausedElapsedTicks = System.Diagnostics.Stopwatch.GetTimestamp() - endSongStartTimestamp;
+            endSongHoldButton.Text = endSongPaused ? "Resume (H)" : "Hold (H)";
+            UpdateContentLayout();
+        }
+
+        void ShuffleNextSong()
+        {
+            PickRandomSameTuningSong(queuedNextSong);
+
+            if (queuedNextSong == null)
+                endSongNextText.Text = "No other matching-tuning song found";
+            else
+                endSongNextText.Text = $"Next (same tuning): {queuedNextSong.SongName} - {queuedNextSong.ArtistName}";
+
+            UpdateContentLayout();
+        }
+
+        void PickRandomSameTuningSong(SongIndexEntry excludeEntry)
+        {
+            string tuningKey = currentInstrumentType.ToString() + "|" + ((songPlayer?.SongInstrumentPart?.Tuning?.StringSemitoneOffsets != null)
+                ? string.Join(",", songPlayer.SongInstrumentPart.Tuning.StringSemitoneOffsets)
+                : ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings.SongTuningMode.ToString());
+
+            List<(SongIndexEntry entry, string partName)> source = null;
+            if (cachedTuningKey == tuningKey && cachedSameTuningSongs != null)
+            {
+                source = cachedSameTuningSongs;
+            }
+            else
+            {
+                // fallback one-time scan
+                source = new List<(SongIndexEntry entry, string partName)>();
+                List<int> activeOffsets = songPlayer?.SongInstrumentPart?.Tuning?.StringSemitoneOffsets;
+                foreach (var entry in songIndex.Songs)
+                {
+                    if (entry == currentSong)
+                        continue;
+                    string songPath = songIndex.GetSongPath(entry);
+                    SongData sd = null;
+                    try
+                    {
+                        using (Stream songStream = File.OpenRead(Path.Combine(songPath, "song.json")))
+                        {
+                            sd = JsonSerializer.Deserialize<SongData>(songStream, SerializationUtil.CondensedSerializerOptions);
+                        }
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+                    if (sd == null || sd.InstrumentParts == null)
+                        continue;
+                    foreach (var part in sd.InstrumentParts)
+                    {
+                        if (part.InstrumentType != currentInstrumentType)
+                            continue;
+                        bool match = false;
+                        if (activeOffsets != null)
+                        {
+                            match = part.Tuning?.StringSemitoneOffsets != null && part.Tuning.StringSemitoneOffsets.SequenceEqual(activeOffsets);
+                        }
+                        else
+                        {
+                            match = true;
+                        }
+                        if (match)
+                        {
+                            source.Add((entry, part.InstrumentName));
+                            break;
+                        }
+                    }
+                }
+                cachedSameTuningSongs = source;
+                cachedTuningKey = tuningKey;
+            }
+
+            var candidates = new List<(SongIndexEntry entry, string partName)>();
+            foreach (var c in source)
+            {
+                if (c.entry == currentSong)
+                    continue;
+                candidates.Add(c);
+            }
+
+            if (excludeEntry != null && candidates.Count >= 2)
+                candidates = candidates.Where(c => c.entry != excludeEntry).ToList();
+
+            if (candidates.Count == 0)
+            {
+                queuedNextSong = null;
+                queuedNextPartName = null;
+                return;
+            }
+
+            var pick = candidates[endSongRandom.Next(candidates.Count)];
+            queuedNextSong = pick.entry;
+            queuedNextPartName = pick.partName;
         }
 
         void ReplaySong()
@@ -1809,6 +2101,66 @@ namespace ChartPlayer
                     bpmInterface.UpdateContentLayout();
                 }
             }                      
+
+            if (endMenuShown)
+            {
+                float delay = ChartPlayerGame.Instance.Plugin.ChartPlayerSaveState.SongPlayerSettings.LoopEndRecapSeconds;
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (endSongSkipFirstTick)
+                {
+                    endSongSkipFirstTick = false;
+                    endSongStartTimestamp = now;
+                    endSongPausedElapsedTicks = 0;
+                    endSongProgressFill.DesiredWidth = RecapBarWidth;
+                    endSongOverlay?.UpdateContentLayout();
+                    return;
+                }
+                long elapsedTicks;
+                if (endSongPaused)
+                {
+                    endSongStartTimestamp = now - endSongPausedElapsedTicks;
+                    elapsedTicks = endSongPausedElapsedTicks;
+                }
+                else
+                {
+                    long prevElapsed = endSongPausedElapsedTicks;
+                    long rawElapsed = now - endSongStartTimestamp;
+                    long delta = rawElapsed - prevElapsed;
+                    long maxDelta = (long)(0.1 * System.Diagnostics.Stopwatch.Frequency);
+                    if (delta > maxDelta)
+                        delta = maxDelta;
+                    if (delta < 0)
+                        delta = 0;
+                    long newElapsed = prevElapsed + delta;
+                    long delayTicks = (long)(delay * System.Diagnostics.Stopwatch.Frequency);
+                    if (newElapsed > delayTicks)
+                        newElapsed = delayTicks;
+                    endSongPausedElapsedTicks = newElapsed;
+                    endSongStartTimestamp = now - newElapsed;
+                    elapsedTicks = newElapsed;
+                }
+
+                float elapsed = (float)elapsedTicks / System.Diagnostics.Stopwatch.Frequency;
+                if (endSongProgressFill != null)
+                    endSongProgressFill.DesiredWidth = RecapBarWidth * Math.Clamp(1f - (elapsed / Math.Max(delay, 0.001f)), 0f, 1f);
+                endSongOverlay?.UpdateContentLayout();
+
+                if (elapsed >= delay)
+                {
+                    if (queuedNextSong != null)
+                    {
+                        PlayQueuedNextSong();
+                    }
+                    else
+                    {
+                        endSongStartTimestamp = now - (long)(delay * System.Diagnostics.Stopwatch.Frequency);
+                        endSongPaused = true;
+                        endSongPausedElapsedTicks = (long)(delay * System.Diagnostics.Stopwatch.Frequency);
+                        if (endSongHoldButton != null)
+                            endSongHoldButton.Text = "Resume (H)";
+                    }
+                }
+            }
 
             base.DrawContents();
         }
